@@ -79,7 +79,7 @@ func _build() -> void:
 	_add_slider(g, "Rain speed", "rain_speed", 0.2, 3.0, 0.1)
 	_add_slider(g, "Rain density", "rain_density", 0.1, 1.5, 0.1)
 	_add_check(g, "Rain flicker", "rain_flicker")
-	_add_note(g, "Rain flicker: in about 1 in 5 falling drops, characters briefly dim or drop out, like a failing light; the other drops stay steady. The leading letter stays mostly solid. With Reduce flashing it becomes a slow, gentle shimmer.")
+	_add_note(g, "Rain flicker: waves of slow, classic-green drops with a white leading letter (about 1 in 5 drops) flicker like a dying light; the next wave starts only after the current one has fallen away. The leading letter stays mostly solid. With Reduce flashing it becomes a slow, gentle shimmer.")
 	_add_option(g, "Color mode", "color_mode", [["single", "Single color"], ["cycle", "Color cycle (fade through hues)"], ["columns", "Per-column colors"]])
 	_add_color(g, "Default color", "color")
 	_add_spin(g, "Cycle speed (cycles per minute)", "cycle_speed", 0.1, 10.0, 0.1, true)

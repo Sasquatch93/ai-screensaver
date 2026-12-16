@@ -60,9 +60,63 @@ var _spawn_timer := 1.0
 # Cheap: a hash of (column, row, time slot), no state per glyph and no extra draw calls.
 var rain_flicker := true
 var _flick_clock := 0.0
-const FLICK_SLOT := 0.09        # seconds per flicker step (~11 steps/s, irregular per glyph)
 const FLICK_REDUCED_HZ := 0.35  # reduced flashing: slow shimmer
 const FLICK_DROP_SHARE := 0.18  # share of drops that flicker (chosen per drop when it spawns)
+const FLICK_GREEN := Color(0.0, 1.0, 0.255)  # classic Matrix green (#00FF41) for flickering drops
+const FLICK_SPEED := 0.5        # flickering drops fall at half the normal speed
+const FLICK_GAP_MIN := 0.5      # lit time between flicker events (s)
+const FLICK_GAP_MAX := 2.0
+const FLICK_OFF_MIN := 0.15     # a dropout lasts 150-400 ms
+const FLICK_OFF_MAX := 0.40
+const WAVE_SPAWN_CHANCE := 0.6   # while a wave is filling, chance a newly spawned drop joins it
+const WAVE_PAUSE_MIN := 1.0     # pause between waves (s)
+const WAVE_PAUSE_MAX := 3.0
+# Wave state: flickering drops come in waves. A wave picks ~18% of the active drops and is
+# filled from drops that spawn after it starts. No new flickering drop is assigned until
+# every drop of the current wave has fallen off or respawned; then a 1-3 s pause, then next wave.
+var _wave_filling := false
+var _wave_quota := 0
+var _wave_pause := 1.0
+var _wave_started := false
+var _wave_no := 0
+
+
+func _make_flickering(d: Dictionary) -> void:
+	d["flick"] = true
+	d["speed"] = float(d["speed"]) * FLICK_SPEED
+	d["fl_wait"] = _rng.randf_range(0.2, FLICK_GAP_MAX)
+	d["fl_ev"] = []
+	d["fl_t"] = 0.0
+
+
+func _wave_tick(delta: float) -> void:
+	if not rain_flicker:
+		_wave_filling = false
+		_wave_quota = 0
+		return
+	var flicking := 0
+	var active := 0
+	for c in cols:
+		if c.active:
+			active += 1
+			if c.get("flick", false):
+				flicking += 1
+	if _wave_filling:
+		return
+	if _wave_started and flicking > 0:
+		return  # current wave still falling
+	if _wave_started:
+		# wave drained: start the pause once
+		_wave_started = false
+		_wave_pause = _rng.randf_range(WAVE_PAUSE_MIN, WAVE_PAUSE_MAX)
+		return
+	_wave_pause -= delta
+	if _wave_pause > 0.0 or active == 0:
+		return
+	_wave_no += 1
+	_wave_quota = maxi(1, int(round(active * FLICK_DROP_SHARE)))
+	_wave_filling = true
+	_wave_started = true
 
 
 func _ready() -> void:
@@ -183,7 +237,7 @@ func _new_col(scattered: bool) -> Dictionary:
 	for i in length + 1:
 		chars.append(_rand_glyph())
 	var active := _rng.randf() < clampf(density * 0.85, 0.05, 1.0)
-	return {
+	var d := {
 		"head": _rng.randf_range(-rows, rows) if scattered else _rng.randf_range(-rows * 0.8, -2.0),
 		"speed": _rng.randf_range(4.0, 13.0),
 		"len": length,
@@ -191,8 +245,18 @@ func _new_col(scattered: bool) -> Dictionary:
 		"active": active,
 		"color": _pick_column_color(),
 		"head_rand": _rand_head(),
-		"flick": _rng.randf() < FLICK_DROP_SHARE,  # only a random subset of drops flicker
+		"flick": false,  # flickering drops are assigned in waves by _wave_tick()
+		"fl_wait": _rng.randf_range(0.2, FLICK_GAP_MAX),  # time until the next flicker event
+		"fl_ev": [],      # current event: [[duration, level], ...]
+		"fl_t": 0.0,
+		"fl_phase": _rng.randf() * TAU,  # reduced-flashing shimmer phase
 	}
+	if _wave_filling and d["active"] and _wave_quota > 0 and _rng.randf() < WAVE_SPAWN_CHANCE:
+		_make_flickering(d)
+		_wave_quota -= 1
+		if _wave_quota <= 0:
+			_wave_filling = false
+	return d
 
 
 func _rand_glyph() -> String:
@@ -546,7 +610,12 @@ func _process(delta: float) -> void:
 			var arr: PackedStringArray = c.chars
 			arr[_rng.randi_range(0, arr.size() - 1)] = _rand_glyph()
 			c.chars = arr
+	_wave_tick(delta)
 	_flick_clock += delta
+	if rain_flicker and not reduce_flashing:
+		for c in cols:
+			if c.active and c.get("flick", false):
+				_flick_tick(c, delta)
 	_branches_tick(delta)
 	queue_redraw()
 
@@ -557,32 +626,64 @@ static func _fhash(a: int, b: int, c: int) -> int:
 	return (h ^ (h >> 16)) & 0x7fffffff
 
 
-## Brightness multiplier for one rain glyph. k = 0 is the leading letter.
-## Keyed by screen row so a flicker stays put in the column while the drop moves past it,
-## which reads as characters flickering in and out as the column falls.
-func _flick_mul(i: int, r: int, k: int, drop_flickers: bool) -> float:
-	if not rain_flicker or not drop_flickers:
-		return 1.0
+## Advances one flickering drop's dying-light timeline: lit most of the time, then a
+## dropout of 150-400 ms (sometimes a quick double blink), with 0.5-2 s lit gaps.
+func _flick_tick(c: Dictionary, delta: float) -> void:
+	var ev: Array = c["fl_ev"]
+	if not ev.is_empty():
+		c["fl_t"] = float(c["fl_t"]) + delta
+		var total := 0.0
+		for st in ev:
+			total += float(st[0])
+		if float(c["fl_t"]) >= total:
+			c["fl_ev"] = []
+			c["fl_wait"] = _rng.randf_range(FLICK_GAP_MIN, FLICK_GAP_MAX)
+		return
+	c["fl_wait"] = float(c["fl_wait"]) - delta
+	if float(c["fl_wait"]) > 0.0:
+		return
+	var e := []
+	if _rng.randf() < 0.35:
+		# quick double blink
+		e.append([_rng.randf_range(0.15, 0.2), 0.0])
+		e.append([_rng.randf_range(0.07, 0.12), 1.0])
+		e.append([_rng.randf_range(0.15, 0.25), 0.0])
+	elif _rng.randf() < 0.3:
+		# dying light: brief dim, short recovery, then out
+		e.append([_rng.randf_range(0.08, 0.14), 0.35])
+		e.append([_rng.randf_range(0.06, 0.1), 0.8])
+		e.append([_rng.randf_range(FLICK_OFF_MIN, FLICK_OFF_MAX), 0.0])
+	else:
+		e.append([_rng.randf_range(FLICK_OFF_MIN, FLICK_OFF_MAX), _rng.randf_range(0.0, 0.12)])
+	c["fl_ev"] = e
+	c["fl_t"] = 0.0
+
+
+## Drop-wide brightness of a flickering drop (1 = lit).
+func _flick_level(c: Dictionary) -> float:
 	if reduce_flashing:
-		# slow, small dips only (never below ~0.78), different phase per glyph
-		var ph := float(_fhash(i, r, 7) % 6283) / 1000.0
-		var w := 0.5 + 0.5 * sin(_flick_clock * TAU * FLICK_REDUCED_HZ + ph)
-		var depth := 0.10 if k == 0 else 0.28
-		return 1.0 - depth * w
-	var slot := int(_flick_clock / FLICK_SLOT)
-	var h := _fhash(i, r, slot)
-	var v := float(h % 1000) / 1000.0
-	if k == 0:
-		# leading letter stays mostly solid: rare, slight dip only
-		return 0.75 if v < 0.03 else 1.0
-	if v < 0.11:
-		return 0.0    # dropout
-	if v < 0.25:
-		return 0.3    # dim
-	# short stutter inside a slot for some glyphs
-	if v > 0.93 and int(_flick_clock / (FLICK_SLOT * 0.5)) % 2 == 1:
-		return 0.5
+		# slow gentle dip: ~2.9 s period, at most 30% dimmer, never off
+		var w := 0.5 + 0.5 * sin(_flick_clock * TAU * FLICK_REDUCED_HZ + float(c.get("fl_phase", 0.0)))
+		return 1.0 - 0.30 * w
+	var ev: Array = c.get("fl_ev", [])
+	var t := float(c.get("fl_t", 0.0))
+	for st in ev:
+		if t < float(st[0]):
+			return float(st[1])
+		t -= float(st[0])
 	return 1.0
+
+
+## Brightness multiplier for one glyph of a flickering drop. The whole drop changes
+## together, with a slight per-character variation (+/-8%) while it is dimmed or out.
+func _flick_mul(i: int, r: int, k: int, level: float) -> float:
+	if level >= 0.999:
+		return 1.0
+	var v := float(_fhash(i, r, k) % 1000) / 1000.0
+	var m := level * (0.92 + 0.16 * v)
+	if k == 0:
+		m = minf(1.0, m + 0.12)  # white leading letter stays slightly brighter
+	return m
 
 
 func _draw() -> void:
@@ -595,6 +696,13 @@ func _draw() -> void:
 			continue
 		var ccol := _col_color(c)
 		var chead := _col_head(c, ccol)
+		var fl_on := rain_flicker and bool(c.get("flick", false))
+		var fl_level := 1.0
+		if fl_on:
+			# flickering drops are classic green with a white leading letter, ignoring color modes
+			ccol = FLICK_GREEN
+			chead = Color.WHITE
+			fl_level = _flick_level(c)
 		var glow := Color(ccol, 0.25)
 		var x := i * cell_w + 2.0
 		var head: int = int(floor(c.head))
@@ -607,7 +715,7 @@ func _draw() -> void:
 			var pos := Vector2(x, (r + 1) * cell_h)
 			var ch := chars[k % chars.size()]
 			if k == 0:
-				var hm := _flick_mul(i, r, 0, bool(c.get("flick", false)))
+				var hm := _flick_mul(i, r, 0, fl_level) if fl_on else 1.0
 				var hc := chead
 				hc.a *= hm
 				var gl := glow
@@ -617,7 +725,7 @@ func _draw() -> void:
 			else:
 				var f := 1.0 - float(k) / float(length)
 				var col := ccol
-				col.a = (0.16 + 0.8 * f * f) * _flick_mul(i, r, k, bool(c.get("flick", false)))
+				col.a = (0.16 + 0.8 * f * f) * (_flick_mul(i, r, k, fl_level) if fl_on else 1.0)
 				if col.a <= 0.01:
 					continue
 				draw_char(font, pos, ch, font_size, col)
