@@ -22,6 +22,7 @@ const DEFAULTS := {
 	"show_status": true,
 	"branch_content": "mixed",     # random | mixed | data (what horizontal branches type)
 	"branch_data_ratio": 0.4,      # share of branches that type data lines in mixed mode
+	"branch_fade": "flicker",      # flicker | smooth (how branches disappear)
 	"mouse_exit_px": 24,
 	"branches_enabled": true,
 	"branch_frequency": 1.0,

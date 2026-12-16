@@ -196,6 +196,7 @@ func _apply_cfg() -> void:
 	move_max_sec = maxf(move_min_sec, clampf(float(cfg.move_max_sec), 5.0, 600.0))
 	rain.configure(font, fs, clampf(float(cfg.rain_speed), 0.1, 5.0), clampf(float(cfg.rain_density), 0.05, 2.0), col)
 	rain.configure_branches(bool(cfg.branches_enabled), float(cfg.branch_frequency), float(cfg.typing_speed))
+	rain.configure_fade(str(cfg.get("branch_fade", "flicker")))
 	rain.configure_content(str(cfg.get("branch_content", "mixed")), float(cfg.get("branch_data_ratio", 0.4)))
 	var hc := str(cfg.get("head_color", "#ffffff"))
 	rain.configure_head(str(cfg.get("head_mode", "auto")), Color.html(hc) if Color.html_is_valid(hc) else Color.WHITE)
@@ -249,24 +250,67 @@ func _want_exclusive() -> bool:
 ## Hide the pointer while the screensaver is showing. Only this process hides it, so the
 ## cursor returns as soon as the screensaver exits. Settings window and tray are untouched.
 var _blank_cursor: ImageTexture
+var _blank_applied := false
 var _cursor_timer := 0.0
+var _pointer_inside := false
+var _motion_count := 0
+var _first_motion_hidden := false
 
 
-func _hide_cursor() -> void:
+func _hide_cursor(reason := "") -> void:
+	if _quitting:
+		return
 	if _blank_cursor == null:
-		var img := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+		var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 		img.fill(Color(0, 0, 0, 0))
 		_blank_cursor = ImageTexture.create_from_image(img)
-	# Transparent cursor image for every shape (in case HIDDEN is ignored), then hide.
-	for shape in [Input.CURSOR_ARROW, Input.CURSOR_IBEAM, Input.CURSOR_POINTING_HAND, Input.CURSOR_CROSS, Input.CURSOR_WAIT]:
-		Input.set_custom_mouse_cursor(_blank_cursor, shape, Vector2.ZERO)
-	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+	if _use_blank_cursor():
+		# Wayland: Godot hides the cursor by attaching an empty buffer to its cursor
+		# surface, which COSMIC does not treat as hidden. A fully transparent cursor
+		# image hides it reliably. Setting it again re-sends it with the current
+		# pointer-enter serial, so it also works once the pointer enters the window.
+		if Input.mouse_mode != Input.MOUSE_MODE_VISIBLE:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if not _blank_applied:
+			# First time only: clear any custom cursor, which resets the compositor's
+			# cursor-shape state (set_shape shows the default arrow). After that just
+			# re-send the transparent image, so nothing flashes the arrow back.
+			for shape in [Input.CURSOR_ARROW, Input.CURSOR_IBEAM, Input.CURSOR_POINTING_HAND, Input.CURSOR_CROSS, Input.CURSOR_WAIT]:
+				Input.set_custom_mouse_cursor(null, shape)
+			_blank_applied = true
+		for shape in [Input.CURSOR_ARROW, Input.CURSOR_IBEAM, Input.CURSOR_POINTING_HAND, Input.CURSOR_CROSS, Input.CURSOR_WAIT]:
+			Input.set_custom_mouse_cursor(_blank_cursor, shape, Vector2.ZERO)
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+	_cursor_log("hide applied (%s): mode=%d (%s) pointer_inside=%s motions=%d" % [reason, Input.mouse_mode, "transparent cursor" if _use_blank_cursor() else "hidden mode", str(_pointer_inside), _motion_count])
+
+
+func _use_blank_cursor() -> bool:
+	return OS.get_name() == "Linux" and DisplayServer.get_name() == "Wayland"
+
+
+func _cursor_log(msg: String) -> void:
+	var f := FileAccess.open("user://logs/cursor.log", FileAccess.READ_WRITE if FileAccess.file_exists("user://logs/cursor.log") else FileAccess.WRITE)
+	if f == null:
+		return
+	f.seek_end()
+	f.store_line("%s %s" % [Time.get_time_string_from_system(), msg])
+	f.close()
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN or what == NOTIFICATION_APPLICATION_RESUMED:
-		if not _quitting:
-			_hide_cursor()
+	if _quitting:
+		return
+	match what:
+		NOTIFICATION_WM_MOUSE_ENTER:
+			_pointer_inside = true
+			_cursor_log("mouse enter")
+			_hide_cursor("mouse enter")
+		NOTIFICATION_WM_MOUSE_EXIT:
+			_pointer_inside = false
+			_cursor_log("mouse exit")
+		NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_WM_WINDOW_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED:
+			_hide_cursor("focus %d" % what)
 
 
 func _setup_window() -> void:
@@ -286,14 +330,22 @@ func _setup_window() -> void:
 	_hide_cursor()
 	# Re-apply a few times while the window is being mapped, and periodically in case
 	# the compositor shows the pointer again.
-	for t in [0.3, 0.8, 1.5]:
-		get_tree().create_timer(t).timeout.connect(_hide_cursor)
-	get_tree().create_timer(0.6).timeout.connect(func() -> void:
-		var f := FileAccess.open("user://logs/cursor.log", FileAccess.WRITE)
-		if f != null:
-			f.store_line("%s cursor mode = %d (1 = hidden), display = %s" % [Time.get_time_string_from_system(), Input.mouse_mode, DisplayServer.get_name()])
-			f.close()
-	)
+	var cf := FileAccess.open("user://logs/cursor.log", FileAccess.WRITE)
+	if cf != null:
+		cf.store_line("---- %s screensaver start (%s, display %s)" % [Time.get_datetime_string_from_system(false, true), OS.get_name(), DisplayServer.get_name()])
+		cf.close()
+	var w := get_window()
+	w.mouse_entered.connect(func() -> void:
+		_pointer_inside = true
+		_cursor_log("window mouse_entered")
+		_hide_cursor("mouse entered"))
+	w.mouse_exited.connect(func() -> void:
+		_pointer_inside = false
+		_cursor_log("window mouse_exited"))
+	w.focus_entered.connect(func() -> void: _hide_cursor("focus entered"))
+	_hide_cursor.call_deferred("deferred")
+	for t in [0.1, 0.3, 0.6, 1.0, 1.5, 2.0]:
+		get_tree().create_timer(t).timeout.connect(_hide_cursor.bind("timer %.1f" % t))
 	# Re-assert shortly after mapping in case the compositor ignored the first request.
 	get_tree().create_timer(0.6).timeout.connect(func() -> void:
 		if win.mode != Window.MODE_FULLSCREEN and win.mode != Window.MODE_EXCLUSIVE_FULLSCREEN:
@@ -480,6 +532,12 @@ func _update_hud() -> void:
 func _input(event: InputEvent) -> void:
 	if _quitting:
 		return
+	if event is InputEventMouseMotion:
+		_motion_count += 1
+		if not _first_motion_hidden or not _pointer_inside:
+			_first_motion_hidden = true
+			_pointer_inside = true
+			_hide_cursor("motion %d" % _motion_count)
 	var since_start := Time.get_ticks_msec() / 1000.0 - _start_sec
 	if since_start < INPUT_GRACE_SEC:
 		return
@@ -515,12 +573,18 @@ func _mouse_tick() -> void:
 		_mouse_armed = true
 		_mouse_anchor = get_viewport().get_mouse_position()
 		_travel = 0.0
-	if Input.mouse_mode != Input.MOUSE_MODE_HIDDEN:
-		_hide_cursor()
+	_cursor_timer += get_process_delta_time()
+	if _cursor_timer >= 1.0:
+		_cursor_timer = 0.0
+		_hide_cursor("tick")
 
 
 func _quit(reason: String) -> void:
 	_quitting = true
+	if _use_blank_cursor():
+		for shape in [Input.CURSOR_ARROW, Input.CURSOR_IBEAM, Input.CURSOR_POINTING_HAND, Input.CURSOR_CROSS, Input.CURSOR_WAIT]:
+			Input.set_custom_mouse_cursor(null, shape)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_cursor_log("exit (%s)" % reason)
 	print("AI Screensaver: exiting (%s)" % reason)
 	get_tree().quit()

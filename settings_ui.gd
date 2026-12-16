@@ -76,6 +76,7 @@ func _build() -> void:
 	_add_slider(g, "Branch frequency", "branch_frequency", 0.1, 4.0, 0.1)
 	_add_option(g, "Branch content", "branch_content", [["random", "Random only"], ["mixed", "Mixed (default)"], ["data", "Data only"]])
 	_add_slider(g, "Data share when mixed", "branch_data_ratio", 0.0, 1.0, 0.05)
+	_add_option(g, "Branch fade style", "branch_fade", [["flicker", "Flicker (dying light)"], ["smooth", "Smooth"]])
 	_add_spin(g, "Typing speed (chars/s)", "typing_speed", 2, 60, 1)
 	_add_spin(g, "Panel move min (s)", "move_min_sec", 5, 600, 5)
 	_add_spin(g, "Panel move max (s)", "move_max_sec", 5, 600, 5)

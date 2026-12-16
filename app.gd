@@ -17,6 +17,7 @@ const MENU_QUIT := 4
 
 var cfg := {}
 var paused := false
+var _tray_start_pending := false
 var saver_pid := -1
 var settings_pid := -1
 
@@ -254,6 +255,14 @@ func _write_status() -> void:
 
 func start_saver(reason: String) -> void:
 	if saver_pid > 0 and OS.is_process_running(saver_pid):
+		return
+	if reason == "tray" and OS.get_name() == "Linux" and not _tray_start_pending:
+		# Let the tray menu / popup grab close before the fullscreen surface maps,
+		# so the pointer can enter it and the hidden cursor takes effect.
+		_tray_start_pending = true
+		get_tree().create_timer(0.45).timeout.connect(func() -> void:
+			_tray_start_pending = false
+			start_saver("tray-delayed"))
 		return
 	if OS.get_name() == "Linux":
 		_gpu_desc = GpuPrefs.apply_linux_env(bool(cfg.get("prefer_low_power_gpu", true)))

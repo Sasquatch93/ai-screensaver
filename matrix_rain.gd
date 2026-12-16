@@ -49,6 +49,8 @@ const DATA_LINGER_SEC := 3.0   # data lines stay longer so they can be read
 var branch_content := "mixed"
 var data_ratio := 0.4
 var data_provider: Callable = Callable()
+# Fade style when a branch disappears: "flicker" (dying light, default) or "smooth".
+var fade_style := "flicker"
 var branches: Array = []
 var _spawn_timer := 1.0
 
@@ -213,6 +215,62 @@ func configure_content(mode: String, ratio: float) -> void:
 		branches.clear()
 	branch_content = m
 	data_ratio = clampf(ratio, 0.0, 1.0)
+
+
+func configure_fade(style: String) -> void:
+	fade_style = style if style in ["flicker", "smooth"] else "flicker"
+
+
+## Builds a dying-light flicker timeline: irregular on/off steps (40-150 ms), each
+## recovery dimmer than the last, off periods growing, then a last brief flash and dark.
+## Returns [[duration, brightness], ...]; randomized per branch so they don't sync.
+func _make_flicker() -> Array:
+	var steps := []
+	var total := _rng.randf_range(0.85, 1.4)
+	var level := 1.0
+	var t := 0.0
+	var flash := _rng.randf_range(0.06, 0.12)
+	while t < total - flash - 0.1:
+		var on := _rng.randf_range(0.04, 0.15)
+		steps.append([on, level * _rng.randf_range(0.8, 1.0)])
+		t += on
+		var progress := clampf(t / total, 0.0, 1.0)
+		var off := _rng.randf_range(0.03, 0.07) + progress * _rng.randf_range(0.08, 0.18)
+		steps.append([off, _rng.randf_range(0.0, 0.08)])
+		t += off
+		level *= _rng.randf_range(0.62, 0.82)
+	steps.append([flash, _rng.randf_range(0.7, 1.0)])  # last brief flash
+	steps.append([0.05, 0.0])
+	# keep the whole fade within ~1.5 s
+	var budget := total
+	var used := 0.0
+	for st in steps:
+		var d := minf(float(st[0]), maxf(0.0, budget - used))
+		st[0] = d
+		used += d
+	var dur := 0.0
+	for st in steps:
+		dur += float(st[0])
+	steps.append([dur])  # last entry: total duration
+	return steps
+
+
+func _flicker_done(b: Dictionary) -> bool:
+	var steps: Array = b.get("flick", [])
+	if steps.is_empty():
+		return true
+	return float(b.get("flick_t", 0.0)) >= float(steps[-1][0])
+
+
+func _flicker_alpha(b: Dictionary) -> float:
+	var steps: Array = b.get("flick", [])
+	var t: float = b.get("flick_t", 0.0)
+	for idx in steps.size() - 1:
+		var st: Array = steps[idx]
+		if t < float(st[0]):
+			return float(st[1])
+		t -= float(st[0])
+	return 0.0
 
 
 func clear_branches() -> void:
@@ -381,9 +439,20 @@ func _branches_tick(delta: float) -> void:
 				if b.timer <= 0.0:
 					b.state = 2
 					b.timer = FADE_SEC
+					if fade_style == "flicker":
+						b["flick"] = _make_flicker()
+						b["flick_t"] = 0.0
+						b["flick_seed"] = _rng.randi()
+						b.timer = 10.0  # flicker timeline decides when it ends
 			2:  # fade
 				b.timer -= delta
-				b.alpha = clampf(b.timer / FADE_SEC, 0.0, 1.0)
+				if b.has("flick"):
+					b.flick_t = float(b.flick_t) + delta
+					b.alpha = _flicker_alpha(b)
+					if _flicker_done(b):
+						b.timer = 0.0
+				else:
+					b.alpha = clampf(b.timer / FADE_SEC, 0.0, 1.0)
 		if int(b.state) != 2 or b.timer > 0.0:
 			keep.append(b)
 	branches = keep
@@ -418,7 +487,13 @@ func _draw_branches() -> void:
 				draw_char(font, pos + Vector2(1, 0), chars[k], font_size, Color(bhead, 0.35))
 			else:
 				var col := bcol.lerp(Color.WHITE, 0.25)
-				col.a = 0.9 * alpha
+				var a := alpha
+				if int(b.state) == 2 and b.has("flick") and alpha > 0.0:
+					# a few characters sputter slightly out of phase (cheap hash)
+					var hsh := (int(b.flick_seed) ^ (k * 2654435761) ^ (int(float(b.flick_t) * 12.0) * 40503)) & 0xff
+					if hsh < 40:
+						a *= 0.35
+				col.a = 0.9 * a
 				draw_char(font, pos, chars[k], font_size, col)
 		# block cursor just past the last typed char while typing
 		if int(b.state) == 0 and typed < int(b.len):
