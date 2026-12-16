@@ -56,6 +56,13 @@ var reduce_flashing := false
 var branches: Array = []
 var _spawn_timer := 1.0
 
+# ---- rain flicker: individual trail characters briefly dim or drop out, like a failing light.
+# Cheap: a hash of (column, row, time slot), no state per glyph and no extra draw calls.
+var rain_flicker := true
+var _flick_clock := 0.0
+const FLICK_SLOT := 0.09        # seconds per flicker step (~11 steps/s, irregular per glyph)
+const FLICK_REDUCED_HZ := 0.35  # reduced flashing: slow shimmer
+
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -537,8 +544,43 @@ func _process(delta: float) -> void:
 			var arr: PackedStringArray = c.chars
 			arr[_rng.randi_range(0, arr.size() - 1)] = _rand_glyph()
 			c.chars = arr
+	_flick_clock += delta
 	_branches_tick(delta)
 	queue_redraw()
+
+
+static func _fhash(a: int, b: int, c: int) -> int:
+	var h := (a * 73856093) ^ (b * 19349663) ^ (c * 83492791)
+	h = (h ^ (h >> 13)) * 1274126177
+	return (h ^ (h >> 16)) & 0x7fffffff
+
+
+## Brightness multiplier for one rain glyph. k = 0 is the leading letter.
+## Keyed by screen row so a flicker stays put in the column while the drop moves past it,
+## which reads as characters flickering in and out as the column falls.
+func _flick_mul(i: int, r: int, k: int) -> float:
+	if not rain_flicker:
+		return 1.0
+	if reduce_flashing:
+		# slow, small dips only (never below ~0.78), different phase per glyph
+		var ph := float(_fhash(i, r, 7) % 6283) / 1000.0
+		var w := 0.5 + 0.5 * sin(_flick_clock * TAU * FLICK_REDUCED_HZ + ph)
+		var depth := 0.10 if k == 0 else 0.22
+		return 1.0 - depth * w
+	var slot := int(_flick_clock / FLICK_SLOT)
+	var h := _fhash(i, r, slot)
+	var v := float(h % 1000) / 1000.0
+	if k == 0:
+		# leading letter stays mostly solid: rare, slight dip only
+		return 0.8 if v < 0.02 else 1.0
+	if v < 0.07:
+		return 0.0    # dropout
+	if v < 0.17:
+		return 0.35   # dim
+	# short stutter inside a slot for some glyphs
+	if v > 0.93 and int(_flick_clock / (FLICK_SLOT * 0.5)) % 2 == 1:
+		return 0.5
+	return 1.0
 
 
 func _draw() -> void:
@@ -563,12 +605,19 @@ func _draw() -> void:
 			var pos := Vector2(x, (r + 1) * cell_h)
 			var ch := chars[k % chars.size()]
 			if k == 0:
-				draw_char(font, pos + Vector2(1, 0), ch, font_size, glow)
-				draw_char(font, pos, ch, font_size, chead)
+				var hm := _flick_mul(i, r, 0)
+				var hc := chead
+				hc.a *= hm
+				var gl := glow
+				gl.a *= hm
+				draw_char(font, pos + Vector2(1, 0), ch, font_size, gl)
+				draw_char(font, pos, ch, font_size, hc)
 			else:
 				var f := 1.0 - float(k) / float(length)
 				var col := ccol
-				col.a = 0.16 + 0.8 * f * f
+				col.a = (0.16 + 0.8 * f * f) * _flick_mul(i, r, k)
+				if col.a <= 0.01:
+					continue
 				draw_char(font, pos, ch, font_size, col)
 			drawn += 1
 			if drawn >= MAX_GLYPHS:

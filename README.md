@@ -12,7 +12,7 @@ This screensaver contains flickering lights, flashing patterns and rapidly chang
 
 Stop using it immediately if you experience dizziness, altered vision, eye or muscle twitches, loss of awareness, disorientation, or convulsions.
 
-If you are sensitive to flashing, turn on "Reduce flashing" in Settings. It uses smooth fades, gentle panel moves without glitches, slow color cycling and a slow typing-cursor blink.
+If you are sensitive to flashing, turn on "Reduce flashing" in Settings. It uses smooth fades, gentle panel moves without glitches, slow color cycling, a slow typing-cursor blink and a slow, gentle shimmer of the falling text instead of flicker.
 
 The warning is shown once before the screensaver is first used, and it stays in Settings > About.
 

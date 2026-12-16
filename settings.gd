@@ -10,6 +10,7 @@ const DEFAULTS := {
 	"idle_minutes": 5.0,
 	"rain_speed": 1.0,
 	"rain_density": 1.0,
+	"rain_flicker": true,        # trail characters flicker in and out as the rain falls
 	"color": "green",            # preset name or "#rrggbb" (custom) - the default color
 	"color_mode": "single",      # single | cycle | columns
 	"cycle_speed": 1.0,          # hue cycles per minute (cycle mode)

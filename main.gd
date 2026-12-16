@@ -22,7 +22,7 @@ var mouse_exit_px := 24.0
 var move_min_sec := 20.0
 var move_max_sec := 60.0
 var cfg := {
-	"rain_speed": 1.0, "rain_density": 1.0, "color": "green", "font_size": 16,
+	"rain_speed": 1.0, "rain_density": 1.0, "rain_flicker": true, "color": "green", "font_size": 16,
 	"move_min_sec": 20, "move_max_sec": 60, "show_status": true, "show_terminal": true,
 	"mouse_exit_px": 24,
 	"branches_enabled": true,
@@ -202,6 +202,7 @@ func _apply_cfg() -> void:
 	var reduce := bool(cfg.get("reduce_flashing", false))
 	rain.configure_reduce_flashing(reduce)
 	rain.configure_fade(str(cfg.get("branch_fade", "flicker")))
+	rain.rain_flicker = bool(cfg.get("rain_flicker", true))
 	rain.configure_content(str(cfg.get("branch_content", "mixed")), float(cfg.get("branch_data_ratio", 0.4)))
 	var hc := str(cfg.get("head_color", "#ffffff"))
 	rain.configure_head(str(cfg.get("head_mode", "auto")), Color.html(hc) if Color.html_is_valid(hc) else Color.WHITE)
