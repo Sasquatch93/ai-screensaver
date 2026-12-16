@@ -6,6 +6,16 @@ KoboldCpp, text-generation-webui, vLLM, OpenAI-compatible), detected with read-o
 
 Godot 4.7.2, Compatibility (OpenGL) renderer. One exported binary per platform.
 
+## Photosensitive seizure warning
+
+This screensaver contains flickering lights, flashing patterns and rapidly changing colors that may trigger seizures in people with photosensitive epilepsy. If you or anyone in your household has an epileptic condition, consult a doctor before use.
+
+Stop using it immediately if you experience dizziness, altered vision, eye or muscle twitches, loss of awareness, disorientation, or convulsions.
+
+If you are sensitive to flashing, turn on "Reduce flashing" in Settings. It uses smooth fades, gentle panel moves without glitches, slow color cycling and a slow typing-cursor blink.
+
+The warning is shown once before the screensaver is first used, and it stays in Settings > About.
+
 ## How it runs
 
 The same executable plays three roles (user arguments after `--`):

@@ -61,6 +61,20 @@ func _build() -> void:
 	root.add_child(_tabs)
 
 	var g := _tab("Screensaver")
+	_add_check(g, "Reduce flashing", "reduce_flashing")
+	var warn_row := HBoxContainer.new()
+	warn_row.add_theme_constant_override("separation", 10)
+	var warn := Label.new()
+	warn.text = "Warning: flickering lights and color changes may trigger seizures in people with photosensitive epilepsy."
+	warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	warn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	warn.add_theme_color_override("font_color", Color(1.0, 0.78, 0.2))
+	warn.add_theme_font_size_override("font_size", 13)
+	warn_row.add_child(warn)
+	_btn(warn_row, "View warning", _show_warning_popup)
+	g.add_child(warn_row)
+	g.add_child(Control.new())
+	_add_note(g, "Reduce flashing: smooth branch fades, gentle panel fades without glitch, slow color cycling and a slow typing-cursor blink.")
 	_add_check(g, "Show AI status readout", "show_status")
 	_add_slider(g, "Rain speed", "rain_speed", 0.2, 3.0, 0.1)
 	_add_slider(g, "Rain density", "rain_density", 0.1, 1.5, 0.1)
@@ -120,7 +134,7 @@ func _build() -> void:
 	var lic := FileAccess.get_file_as_string("res://LICENSES.md")
 	if lic == "":
 		lic = "Godot Engine\n" + Engine.get_license_text()
-	txt.text = head + lic
+	txt.text = head + AppSettings.SEIZURE_WARNING + "\n\n" + lic
 	about.add_child(txt)
 
 	var bar := HBoxContainer.new()
@@ -328,8 +342,22 @@ func _on_save() -> void:
 		_status.text = "Could not save settings."
 
 
+func _show_warning_popup() -> void:
+	var d := AcceptDialog.new()
+	d.title = "Photosensitive seizure warning"
+	d.dialog_text = AppSettings.SEIZURE_WARNING
+	d.min_size = Vector2i(560, 320)
+	d.get_label().autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(d)
+	d.popup_centered(Vector2i(600, 360))
+	d.confirmed.connect(d.queue_free)
+	d.canceled.connect(d.queue_free)
+
+
 func _on_defaults() -> void:
+	var seen := bool(cfg.get("seizure_warning_seen", false))
 	cfg = AppSettings.DEFAULTS.duplicate(true)
+	cfg["seizure_warning_seen"] = seen
 	_build()
 	_status.text = "Defaults loaded. Press Save to keep them."
 

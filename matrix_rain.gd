@@ -51,6 +51,8 @@ var data_ratio := 0.4
 var data_provider: Callable = Callable()
 # Fade style when a branch disappears: "flicker" (dying light, default) or "smooth".
 var fade_style := "flicker"
+# Reduced-flashing mode: smooth fades only, slow typing-cursor blink.
+var reduce_flashing := false
 var branches: Array = []
 var _spawn_timer := 1.0
 
@@ -219,6 +221,16 @@ func configure_content(mode: String, ratio: float) -> void:
 
 func configure_fade(style: String) -> void:
 	fade_style = style if style in ["flicker", "smooth"] else "flicker"
+
+
+func configure_reduce_flashing(on: bool) -> void:
+	reduce_flashing = on
+	if on:
+		# branches already flickering finish with a smooth fade
+		for b in branches:
+			if b.has("flick"):
+				b.erase("flick")
+				b.timer = FADE_SEC * clampf(float(b.alpha), 0.05, 1.0)
 
 
 ## Builds a dying-light flicker timeline: irregular on/off steps (40-150 ms), each
@@ -439,7 +451,7 @@ func _branches_tick(delta: float) -> void:
 				if b.timer <= 0.0:
 					b.state = 2
 					b.timer = FADE_SEC
-					if fade_style == "flicker":
+					if fade_style == "flicker" and not reduce_flashing:
 						b["flick"] = _make_flicker()
 						b["flick_t"] = 0.0
 						b["flick_seed"] = _rng.randi()
@@ -502,7 +514,9 @@ func _draw_branches() -> void:
 				cc = i - L + typed
 			if cc >= 0 and cc < cols.size():
 				var cpos := Vector2(cc * cell_w + 2.0, y)
-				if int(Time.get_ticks_msec() / 160) % 2 == 0 or typed == 0:
+				# blink ~3.1 Hz normally; ~1 Hz with reduced flashing
+				var blink_ms := 500 if reduce_flashing else 160
+				if int(Time.get_ticks_msec() / blink_ms) % 2 == 0 or typed == 0:
 					draw_char(font, cpos, "_", font_size, bhead)
 
 

@@ -33,7 +33,19 @@ const DEFAULTS := {
 	"privacy_demo": false,
 	"prefer_low_power_gpu": true,
 	"allow_display_sleep": false,
+	"reduce_flashing": false,           # reduced-flashing mode (photosensitivity)
+	"seizure_warning_seen": false,      # first-run photosensitivity warning acknowledged
 }
+
+## Standard photosensitivity warning, shown on first run, in Settings > About and in WARNING.txt.
+const SEIZURE_WARNING := """PHOTOSENSITIVE SEIZURE WARNING
+
+This screensaver contains flickering lights, flashing patterns and rapidly changing colors that may trigger seizures in people with photosensitive epilepsy. If you or anyone in your household has an epileptic condition, consult a doctor before use.
+
+Stop using it immediately if you experience dizziness, altered vision, eye or muscle twitches, loss of awareness, disorientation, or convulsions.
+
+If you are sensitive to flashing, turn on Reduce flashing in Settings."""
+
 
 const COLORS := ["green", "amber", "cyan", "red", "purple", "white"]
 

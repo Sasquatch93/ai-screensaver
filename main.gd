@@ -38,6 +38,7 @@ var cfg := {
 	"column_colors": "palette",
 	"head_mode": "auto",
 	"head_color": "#ffffff",
+	"reduce_flashing": false,
 }
 var _cfg_path := ""
 var _cfg_mtime := -1
@@ -48,6 +49,7 @@ var _privacy_seen_init := false
 var _ui_color := Color(0.10, 0.85, 0.25)
 var _panel_styles: Array[StyleBoxFlat] = []
 var _tint_timer := 0.0
+const REDUCED_CYCLE_MAX := 0.5  # cycles per minute when reduced flashing is on
 const TYPE_CPS := 45.0        # terminal typing speed, chars/second
 
 @onready var rain: Control = $Rain
@@ -134,6 +136,7 @@ func _ready() -> void:
 	_queue.append_array(SCRIPT)
 	rain.data_provider = _next_line
 	_update_hud()
+	_maybe_show_warning()
 
 	var adapter := RenderingServer.get_video_adapter_name()
 	var api := RenderingServer.get_video_adapter_api_version()
@@ -196,11 +199,16 @@ func _apply_cfg() -> void:
 	move_max_sec = maxf(move_min_sec, clampf(float(cfg.move_max_sec), 5.0, 600.0))
 	rain.configure(font, fs, clampf(float(cfg.rain_speed), 0.1, 5.0), clampf(float(cfg.rain_density), 0.05, 2.0), col)
 	rain.configure_branches(bool(cfg.branches_enabled), float(cfg.branch_frequency), float(cfg.typing_speed))
+	var reduce := bool(cfg.get("reduce_flashing", false))
+	rain.configure_reduce_flashing(reduce)
 	rain.configure_fade(str(cfg.get("branch_fade", "flicker")))
 	rain.configure_content(str(cfg.get("branch_content", "mixed")), float(cfg.get("branch_data_ratio", 0.4)))
 	var hc := str(cfg.get("head_color", "#ffffff"))
 	rain.configure_head(str(cfg.get("head_mode", "auto")), Color.html(hc) if Color.html_is_valid(hc) else Color.WHITE)
-	rain.configure_colors(str(cfg.get("color_mode", "single")), float(cfg.get("cycle_speed", 1.0)), str(cfg.get("column_colors", "palette")))
+	var cyc := float(cfg.get("cycle_speed", 1.0))
+	if reduce:
+		cyc = minf(cyc, REDUCED_CYCLE_MAX)  # slow color changes only
+	rain.configure_colors(str(cfg.get("color_mode", "single")), cyc, str(cfg.get("column_colors", "palette")))
 
 	hud.add_theme_font_size_override("font_size", ui)
 	hud.add_theme_color_override("font_shadow_color", Color(col, 0.45))
@@ -258,7 +266,7 @@ var _first_motion_hidden := false
 
 
 func _hide_cursor(reason := "") -> void:
-	if _quitting:
+	if _quitting or _warning_open:
 		return
 	if _blank_cursor == null:
 		var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
@@ -407,8 +415,16 @@ func _place_all_random() -> void:
 
 
 func _relocate(p: Control) -> void:
-	# quick glitch/fade out, jump, glitch/fade in
 	var tw := create_tween()
+	if bool(cfg.get("reduce_flashing", false)):
+		# gentle fade out, move, gentle fade in: no flicker or glitch
+		tw.tween_property(p, "modulate:a", 0.0, 0.8)
+		tw.tween_callback(func() -> void:
+			p.position = _random_pos_for(p, _panels)
+		)
+		tw.tween_property(p, "modulate:a", 1.0, 0.8)
+		return
+	# quick glitch/fade out, jump, glitch/fade in
 	for i in 3:
 		tw.tween_property(p, "modulate:a", 0.15, 0.05)
 		tw.tween_property(p, "modulate:a", 0.7, 0.04)
@@ -530,8 +546,8 @@ func _update_hud() -> void:
 # ---------------- input ----------------
 
 func _input(event: InputEvent) -> void:
-	if _quitting:
-		return
+	if _quitting or _warning_open:
+		return  # the warning dialog handles its own buttons
 	if event is InputEventMouseMotion:
 		_motion_count += 1
 		if not _first_motion_hidden or not _pointer_inside:
@@ -588,3 +604,123 @@ func _quit(reason: String) -> void:
 	_cursor_log("exit (%s)" % reason)
 	print("AI Screensaver: exiting (%s)" % reason)
 	get_tree().quit()
+
+
+# ---------------- first-run photosensitivity warning ----------------
+
+var _warning_open := false
+var _warning_layer: CanvasLayer
+
+
+func _maybe_show_warning() -> void:
+	var s := AppSettings.load_settings()
+	if bool(s.get("seizure_warning_seen", false)):
+		return
+	_warning_open = true
+	_show_cursor_for_dialog()
+	_warning_layer = CanvasLayer.new()
+	_warning_layer.layer = 10
+	add_child(_warning_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_warning_layer.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_warning_layer.add_child(center)
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.02, 0.03, 0.02, 1.0)
+	sb.border_color = Color(1.0, 0.75, 0.15)
+	sb.set_border_width_all(3)
+	sb.set_content_margin_all(28)
+	panel.add_theme_stylebox_override("panel", sb)
+	center.add_child(panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 18)
+	panel.add_child(vb)
+	var vp := get_viewport_rect().size
+	var text_w := clampf(vp.x * 0.6, 480.0, 900.0)
+	var parts := AppSettings.SEIZURE_WARNING.split("\n\n")
+	var title := Label.new()
+	title.text = parts[0]
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_override("font", font)
+	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_color_override("font_color", Color(1.0, 0.78, 0.2))
+	vb.add_child(title)
+	for i in range(1, parts.size()):
+		var l := Label.new()
+		l.text = parts[i]
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(text_w, 0)
+		l.add_theme_font_override("font", font)
+		l.add_theme_font_size_override("font_size", 16)
+		l.add_theme_constant_override("line_spacing", 10)
+		l.add_theme_color_override("font_color", Color(0.92, 0.95, 0.92))
+		vb.add_child(l)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 24)
+	vb.add_child(row)
+	var ok := _warning_button("I understand")
+	ok.pressed.connect(_warning_done.bind(false))
+	row.add_child(ok)
+	var red := _warning_button("Enable reduced flashing")
+	red.pressed.connect(_warning_done.bind(true))
+	row.add_child(red)
+	ok.call_deferred("grab_focus")
+	print("AI Screensaver: first-run photosensitivity warning shown")
+
+
+func _warning_button(text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 48)
+	b.add_theme_font_override("font", font)
+	b.add_theme_font_size_override("font_size", 16)
+	var n := StyleBoxFlat.new()
+	n.bg_color = Color(0.05, 0.12, 0.06)
+	n.border_color = Color(0.3, 1.0, 0.45)
+	n.set_border_width_all(2)
+	n.content_margin_left = 18
+	n.content_margin_right = 18
+	var h := n.duplicate() as StyleBoxFlat
+	h.bg_color = Color(0.12, 0.3, 0.14)
+	b.add_theme_stylebox_override("normal", n)
+	b.add_theme_stylebox_override("hover", h)
+	b.add_theme_stylebox_override("focus", h)
+	b.add_theme_stylebox_override("pressed", h)
+	b.add_theme_color_override("font_color", Color(0.6, 1.0, 0.65))
+	b.add_theme_color_override("font_hover_color", Color.WHITE)
+	b.add_theme_color_override("font_focus_color", Color.WHITE)
+	return b
+
+
+func _warning_done(reduce: bool) -> void:
+	if not _warning_open:
+		return
+	var s := AppSettings.load_settings()
+	s["seizure_warning_seen"] = true
+	if reduce:
+		s["reduce_flashing"] = true
+	AppSettings.save_settings(s)
+	_warning_open = false
+	if _warning_layer != null:
+		_warning_layer.queue_free()
+		_warning_layer = null
+	print("AI Screensaver: photosensitivity warning acknowledged%s" % (" (reduced flashing enabled)" if reduce else ""))
+	# restart the exit grace period and re-hide the pointer
+	_start_sec = Time.get_ticks_msec() / 1000.0
+	_mouse_armed = false
+	_travel = 0.0
+	_hide_cursor("warning closed")
+	_load_cfg(true)
+
+
+func _show_cursor_for_dialog() -> void:
+	if _use_blank_cursor():
+		for shape in [Input.CURSOR_ARROW, Input.CURSOR_IBEAM, Input.CURSOR_POINTING_HAND, Input.CURSOR_CROSS, Input.CURSOR_WAIT]:
+			Input.set_custom_mouse_cursor(null, shape)
+		_blank_applied = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
