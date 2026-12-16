@@ -1,0 +1,271 @@
+extends Control
+## Matrix-style falling code in an 8-bit pixel font. One Control, batched draw_char calls,
+## capped glyph count. Configured by main.gd via configure().
+
+const GLYPHS := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*+=<>?/|{}[]:;!"
+const MAX_GLYPHS := 3000
+
+var font: Font
+var font_size := 16
+var speed_mult := 1.0
+var density := 1.0
+var base_color := Color(0.1, 0.85, 0.25)
+var head_color := Color(0.85, 1.0, 0.88)
+var activity := 0.35  # 0 idle .. 1 busy, set by main
+
+var cell_w := 20.0
+var cell_h := 20.0
+var cols: Array = []
+var rows := 0
+var _rng := RandomNumberGenerator.new()
+
+# ---- horizontal "typed" branches ----
+var branches_enabled := true
+var branch_frequency := 1.0   # multiplier: ~1 new branch per second at 1.0
+var typing_speed := 14.0      # characters per second
+const MAX_BRANCHES := 6
+const LINGER_SEC := 1.2
+const FADE_SEC := 1.6
+var branches: Array = []
+var _spawn_timer := 1.0
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rng.randomize()
+	get_viewport().size_changed.connect(_rebuild)
+
+
+func configure(f: Font, size_px: int, speed: float, dens: float, col: Color) -> void:
+	var need_rebuild := f != font or size_px != font_size or not is_equal_approx(dens, density) or cols.is_empty()
+	font = f
+	font_size = size_px
+	speed_mult = speed
+	density = dens
+	base_color = col
+	head_color = col.lerp(Color(1, 1, 1), 0.8)
+	if need_rebuild:
+		_rebuild()
+
+
+func _rebuild() -> void:
+	var sz := size
+	if sz.x <= 0 or sz.y <= 0:
+		sz = get_viewport_rect().size
+	cell_w = font_size * 1.25
+	cell_h = font_size * 1.25
+	var n := int(sz.x / cell_w) + 1
+	rows = int(sz.y / cell_h) + 2
+	cols.clear()
+	for i in n:
+		cols.append(_new_col(true))
+
+
+func _new_col(scattered: bool) -> Dictionary:
+	var len_mult: float = max(1.0, density)
+	var length := int(_rng.randi_range(10, 30) * len_mult)
+	var chars := PackedStringArray()
+	for i in length + 1:
+		chars.append(_rand_glyph())
+	var active := _rng.randf() < clampf(density * 0.85, 0.05, 1.0)
+	return {
+		"head": _rng.randf_range(-rows, rows) if scattered else _rng.randf_range(-rows * 0.8, -2.0),
+		"speed": _rng.randf_range(4.0, 13.0),
+		"len": length,
+		"chars": chars,
+		"active": active,
+	}
+
+
+func _rand_glyph() -> String:
+	return GLYPHS.substr(_rng.randi_range(0, GLYPHS.length() - 1), 1)
+
+
+func configure_branches(enabled: bool, freq: float, cps: float) -> void:
+	branches_enabled = enabled
+	branch_frequency = clampf(freq, 0.0, 5.0)
+	typing_speed = clampf(cps, 1.0, 60.0)
+	if not branches_enabled:
+		branches.clear()
+
+
+func _avoid_rects() -> Array:
+	# Terminal / status panels, so branches prefer to start away from them.
+	var out := []
+	var parent := get_parent()
+	if parent == null:
+		return out
+	for n in ["Terminal", "Hud"]:
+		var p := parent.get_node_or_null(n)
+		if p != null and p.visible:
+			out.append((p as Control).get_global_rect().grow(8.0))
+	return out
+
+
+func _spawn_branch() -> void:
+	if branches.size() >= MAX_BRANCHES or cols.is_empty():
+		return
+	var avoid := _avoid_rects()
+	for attempt in 12:
+		var i := _rng.randi_range(0, cols.size() - 1)
+		var c: Dictionary = cols[i]
+		if not c.active:
+			continue
+		var head: int = int(floor(c.head))
+		# usually the bright head, sometimes a glyph in the trail
+		var row := head
+		if _rng.randf() < 0.3:
+			row = head - _rng.randi_range(1, 4)
+		if row < 0 or row >= rows - 1:
+			continue
+		var x := i * cell_w + 2.0
+		var y := (row + 1) * cell_h
+		var origin := Vector2(x + cell_w * 0.5, y - cell_h * 0.5)
+		var blocked := false
+		for r in avoid:
+			if (r as Rect2).has_point(origin):
+				blocked = true
+				break
+		if blocked and attempt < 9:
+			continue
+		var dir := 1 if _rng.randf() < 0.5 else -1
+		var want := _rng.randi_range(5, 25)
+		var space := _space_in_dir(i, dir)
+		if space < 5:
+			dir = -dir
+			space = _space_in_dir(i, dir)
+		if space < 3:
+			continue
+		var length: int = mini(want, space)
+		# don't start a branch on the same row as an existing one nearby
+		var clash := false
+		for b in branches:
+			if int(b.row) == row and absi(int(b.col) - i) < 12:
+				clash = true
+				break
+		if clash:
+			continue
+		var chars := PackedStringArray()
+		for k in length:
+			chars.append(_rand_glyph())
+		branches.append({"col": i, "row": row, "dir": dir, "len": length, "chars": chars,
+			"typed": 0.0, "state": 0, "timer": 0.0, "alpha": 1.0})
+		return
+
+
+func _space_in_dir(i: int, dir: int) -> int:
+	# cells available between column i and the screen edge (not counting the source glyph)
+	if dir > 0:
+		return maxi(0, cols.size() - 1 - i - 1)
+	return maxi(0, i - 1)
+
+
+func _branches_tick(delta: float) -> void:
+	if not branches_enabled:
+		return
+	_spawn_timer -= delta
+	if _spawn_timer <= 0.0:
+		var rate: float = maxf(branch_frequency, 0.01)
+		_spawn_timer = _rng.randf_range(0.5, 1.5) / rate
+		_spawn_branch()
+	var keep := []
+	for b in branches:
+		match int(b.state):
+			0:  # typing
+				b.typed += typing_speed * delta
+				if b.typed >= float(b.len):
+					b.typed = float(b.len)
+					b.state = 1
+					b.timer = LINGER_SEC
+			1:  # linger
+				b.timer -= delta
+				if b.timer <= 0.0:
+					b.state = 2
+					b.timer = FADE_SEC
+			2:  # fade
+				b.timer -= delta
+				b.alpha = clampf(b.timer / FADE_SEC, 0.0, 1.0)
+		if int(b.state) != 2 or b.timer > 0.0:
+			keep.append(b)
+	branches = keep
+
+
+func _draw_branches() -> void:
+	for b in branches:
+		var i: int = b.col
+		var row: int = b.row
+		var dir: int = b.dir
+		var chars: PackedStringArray = b.chars
+		var typed: int = int(floor(b.typed))
+		var alpha: float = b.alpha
+		var y := (row + 1) * cell_h
+		for k in typed:
+			var ci := i + dir * (k + 1)
+			if ci < 0 or ci >= cols.size():
+				break
+			var pos := Vector2(ci * cell_w + 2.0, y)
+			var is_lead := int(b.state) == 0 and k == typed - 1
+			if is_lead:
+				draw_char(font, pos, chars[k], font_size, head_color)
+				draw_char(font, pos + Vector2(1, 0), chars[k], font_size, Color(head_color, 0.35))
+			else:
+				var col := base_color.lerp(Color.WHITE, 0.25)
+				col.a = 0.9 * alpha
+				draw_char(font, pos, chars[k], font_size, col)
+		# block cursor just past the last typed char while typing
+		if int(b.state) == 0 and typed < int(b.len):
+			var cc := i + dir * (typed + 1)
+			if cc >= 0 and cc < cols.size():
+				var cpos := Vector2(cc * cell_w + 2.0, y)
+				if int(Time.get_ticks_msec() / 160) % 2 == 0 or typed == 0:
+					draw_char(font, cpos, "_", font_size, head_color)
+
+
+func _process(delta: float) -> void:
+	var boost := (0.7 + activity * 0.9) * speed_mult
+	for i in cols.size():
+		var c: Dictionary = cols[i]
+		c.head += c.speed * boost * delta
+		if c.head - c.len > rows:
+			cols[i] = _new_col(false)
+			continue
+		if _rng.randf() < delta * 3.0:
+			var arr: PackedStringArray = c.chars
+			arr[_rng.randi_range(0, arr.size() - 1)] = _rand_glyph()
+			c.chars = arr
+	_branches_tick(delta)
+	queue_redraw()
+
+
+func _draw() -> void:
+	if font == null:
+		return
+	var drawn := 0
+	var glow := Color(base_color.r, base_color.g, base_color.b, 0.25)
+	for i in cols.size():
+		var c: Dictionary = cols[i]
+		if not c.active:
+			continue
+		var x := i * cell_w + 2.0
+		var head: int = int(floor(c.head))
+		var length: int = c.len
+		var chars: PackedStringArray = c.chars
+		for k in length:
+			var r := head - k
+			if r < 0 or r >= rows:
+				continue
+			var pos := Vector2(x, (r + 1) * cell_h)
+			var ch := chars[k % chars.size()]
+			if k == 0:
+				draw_char(font, pos + Vector2(1, 0), ch, font_size, glow)
+				draw_char(font, pos, ch, font_size, head_color)
+			else:
+				var f := 1.0 - float(k) / float(length)
+				var col := base_color
+				col.a = 0.16 + 0.8 * f * f
+				draw_char(font, pos, ch, font_size, col)
+			drawn += 1
+			if drawn >= MAX_GLYPHS:
+				_draw_branches()
+				return
+	_draw_branches()

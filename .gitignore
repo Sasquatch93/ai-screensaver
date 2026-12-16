@@ -1,0 +1,5 @@
+.godot/
+builds/
+*.tpz
+*.tmp
+__pycache__/

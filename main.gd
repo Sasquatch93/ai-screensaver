@@ -1,0 +1,491 @@
+extends Control
+## AI Screensaver (COSMIC / Wayland) - hacking / terminal theme.
+## Started by the tray app (tray/tray.py) on idle or on demand. Settings are read from
+## ~/.config/ai-screensaver/settings.json and re-read live every 2 s.
+## True fullscreen (covers the COSMIC top panel). A real mouse move (past a small
+## jitter threshold, after a startup grace period), any key, or a click closes it,
+## so the desktop and panel are reachable again. The green outlined panels relocate
+## to new random positions every 20-60 s with a quick glitch/fade.
+## Auto-detects local AI servers (llama.cpp, Ollama, LM Studio, KoboldCpp, vLLM,
+## OpenAI-compatible) via ai_detector.gd using read-only requests; never blocks or
+## crashes if nothing is running.
+
+const AIDetector := preload("res://ai_detector.gd")
+const POLL_INTERVAL := 1.0
+const REQUEST_TIMEOUT := 1.5
+const INPUT_GRACE_SEC := 1.5  # ignore input right after launch
+const PANEL_MARGIN := 24.0
+const FONT_PATH := "res://fonts/PressStart2P-Regular.ttf"
+
+const PALETTE := {
+	"green": Color(0.10, 0.85, 0.25),
+	"amber": Color(1.00, 0.68, 0.10),
+	"cyan": Color(0.15, 0.85, 0.95),
+	"red": Color(0.95, 0.20, 0.20),
+	"purple": Color(0.70, 0.35, 1.00),
+	"white": Color(0.85, 0.88, 0.90),
+}
+
+# Live settings (defaults; overridden by settings.json)
+var mouse_exit_px := 24.0
+var move_min_sec := 20.0
+var move_max_sec := 60.0
+var cfg := {
+	"rain_speed": 1.0, "rain_density": 1.0, "color": "green", "font_size": 16,
+	"move_min_sec": 20, "move_max_sec": 60, "show_status": true, "show_terminal": true,
+	"mouse_exit_px": 24,
+	"branches_enabled": true,
+	"branch_frequency": 1.0,
+	"typing_speed": 14.0,
+	"ai_mode": "auto",
+	"ai_url": "http://127.0.0.1:8080",
+	"ai_backend": "auto",
+	"privacy_demo": false,
+}
+var _cfg_path := ""
+var _cfg_mtime := -1
+var _cfg_timer := 0.0
+var _hud_timer := 0.0
+var _privacy_seen := false
+var _privacy_seen_init := false
+var _ui_color := Color(0.10, 0.85, 0.25)
+const TYPE_CPS := 45.0        # terminal typing speed, chars/second
+
+@onready var rain: Control = $Rain
+@onready var term: Label = $Terminal/Margin/Text
+@onready var hud: Label = $Hud/Margin/Text
+
+var font: Font
+var ai: Node
+var _quitting := false
+var _start_sec := 0.0
+var _loading := false
+
+# Per-slot sampling for tokens/second: slot id -> {task, decoded, prompt, t}
+var _prev := {}
+var _gen_rate := -1.0
+var _prompt_rate := -1.0
+var _last_gen_rate := -1.0
+
+# Status summary for the HUD
+var _state := "CHECKING"    # CHECKING / ONLINE / OFFLINE / LOADING
+var _activity := "UNKNOWN"  # IDLE / GENERATING / PROMPT / UNKNOWN
+var _speed := ""
+var _extra := ""
+var _slots_busy := 0
+var _slots_total := 0
+var _gen_tokens := 0
+
+# Fake terminal typing
+var _lines: Array[String] = []
+var _queue: Array[String] = []
+var _typing := ""
+var _typed := 0
+var _type_acc := 0.0
+var _pause := 0.8
+var _script_i := 0
+var _rng := RandomNumberGenerator.new()
+const MAX_LINES := 15
+
+const SCRIPT := [
+	"> initializing neural uplink .......... [ OK ]",
+	"> mounting /opt/core on /mnt/mind ..... [ OK ]",
+	"> handshake with local inference ...... [ OK ]",
+	"> scanning memory banks",
+	"  bank 0x7FFE01A4 .... 0x7FFE09FC .... clean",
+	"> loading attention kernels ........... [ OK ]",
+	"> decrypting token stream ############# done",
+	"> kv-cache integrity check ............ [ PASS ]",
+	"> tracing inference graph",
+	"  embed -> attn[0..n] -> moe_experts -> logits",
+	"> enumerating processes",
+	"  PID    PROC              STATE",
+	"  ----   inference-server  LISTEN",
+	"  ----   compositor        RUN",
+	"> entropy pool ....................... 4096 bits",
+	"> routing packets through hidden layers",
+	"> checksum 0xDEADBEEF ................ [ OK ]",
+	"> awaiting operator input_",
+]
+
+
+func _ready() -> void:
+	_start_sec = Time.get_ticks_msec() / 1000.0
+	_rng.randomize()
+	Engine.max_fps = 30
+	_setup_window()
+
+	font = _load_pixel_font()
+	for l in [term, hud]:
+		l.add_theme_font_override("font", font)
+		l.add_theme_constant_override("shadow_offset_x", 0)
+		l.add_theme_constant_override("shadow_offset_y", 0)
+		l.add_theme_constant_override("line_spacing", 6)
+	term.add_theme_constant_override("shadow_outline_size", 4)
+	hud.add_theme_constant_override("shadow_outline_size", 6)
+	_cfg_path = OS.get_environment("HOME") + "/.config/ai-screensaver/settings.json"
+	_load_cfg(true)
+
+	ai = AIDetector.new()
+	add_child(ai)
+	ai.updated.connect(_update_hud)
+	_configure_ai()
+
+	_setup_panels()
+	_queue.append_array(SCRIPT)
+	_update_hud()
+
+	var adapter := RenderingServer.get_video_adapter_name()
+	var api := RenderingServer.get_video_adapter_api_version()
+	var scr := DisplayServer.window_get_current_screen()
+	print("AI Screensaver: GPU = %s | API = %s | DRI_PRIME = %s | display = %s" % [adapter, api, OS.get_environment("DRI_PRIME"), DisplayServer.get_name()])
+	print("AI Screensaver: screen %s usable %s" % [DisplayServer.screen_get_size(scr), DisplayServer.screen_get_usable_rect(scr)])
+	print("AI Screensaver: window size %s pos %s mode %d borderless %s" % [DisplayServer.window_get_size(), DisplayServer.window_get_position(), DisplayServer.window_get_mode(), DisplayServer.window_get_flag(DisplayServer.WINDOW_FLAG_BORDERLESS)])
+	get_tree().create_timer(1.5).timeout.connect(func() -> void:
+		print("AI Screensaver: window later size %s pos %s mode %d borderless %s" % [DisplayServer.window_get_size(), DisplayServer.window_get_position(), DisplayServer.window_get_mode(), DisplayServer.window_get_flag(DisplayServer.WINDOW_FLAG_BORDERLESS)])
+	)
+
+
+func _load_pixel_font() -> Font:
+	var path := ProjectSettings.globalize_path(FONT_PATH)
+	var ff := FontFile.new()
+	var err := ff.load_dynamic_font(path)
+	if err != OK:
+		push_warning("AI Screensaver: could not load pixel font at %s (err %d), using fallback" % [path, err])
+		var sf := SystemFont.new()
+		sf.font_names = PackedStringArray(["DejaVu Sans Mono", "monospace"])
+		return sf
+	ff.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+	ff.hinting = TextServer.HINTING_NONE
+	ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	ff.allow_system_fallback = false
+	var missing := 0
+	for ch in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*+=<>?/|{}[]:;!abcz.-_":
+		if not ff.has_char(ch.unicode_at(0)):
+			missing += 1
+	print("AI Screensaver: font = %s (%s), missing glyphs in test set: %d" % [ff.get_font_name(), path.get_file(), missing])
+	return ff
+
+
+func _load_cfg(force: bool) -> void:
+	if not FileAccess.file_exists(_cfg_path):
+		if force:
+			_apply_cfg()
+		return
+	var mt := FileAccess.get_modified_time(_cfg_path)
+	if not force and mt == _cfg_mtime:
+		return
+	_cfg_mtime = mt
+	var txt := FileAccess.get_file_as_string(_cfg_path)
+	var data = JSON.parse_string(txt)
+	if typeof(data) == TYPE_DICTIONARY:
+		for k in cfg.keys():
+			if data.has(k):
+				cfg[k] = data[k]
+		print("AI Screensaver: settings loaded %s" % JSON.stringify(cfg))
+	_apply_cfg()
+
+
+func _apply_cfg() -> void:
+	var fs := clampi(int(cfg.font_size), 8, 48)
+	var ui := 16 if fs >= 16 else 8  # Press Start 2P is crisp at multiples of 8; 16 keeps panels on screen
+	var col: Color = PALETTE.get(str(cfg.color), PALETTE["green"])
+	_ui_color = col
+	mouse_exit_px = clampf(float(cfg.mouse_exit_px), 2.0, 400.0)
+	move_min_sec = clampf(float(cfg.move_min_sec), 5.0, 600.0)
+	move_max_sec = maxf(move_min_sec, clampf(float(cfg.move_max_sec), 5.0, 600.0))
+	rain.configure(font, fs, clampf(float(cfg.rain_speed), 0.1, 5.0), clampf(float(cfg.rain_density), 0.05, 2.0), col)
+	rain.configure_branches(bool(cfg.branches_enabled), float(cfg.branch_frequency), float(cfg.typing_speed))
+
+	term.add_theme_font_size_override("font_size", ui)
+	hud.add_theme_font_size_override("font_size", ui)
+	term.add_theme_color_override("font_color", Color(col.lerp(Color.WHITE, 0.25), 0.92))
+	term.add_theme_color_override("font_shadow_color", Color(col, 0.35))
+	hud.add_theme_color_override("font_shadow_color", Color(col, 0.45))
+	# fixed panel sizes from font metrics so they don't resize as text changes
+	var cw := font.get_string_size("M", HORIZONTAL_ALIGNMENT_LEFT, -1, ui).x
+	var lh := font.get_height(ui) + 6
+	term.custom_minimum_size = Vector2(cw * 50, lh * (MAX_LINES + 2))
+	hud.custom_minimum_size = Vector2(cw * 40, lh * 4)
+	for panel in [$Terminal, $Hud]:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.0, 0.0, 0.0, 0.75)
+		sb.border_color = Color(col, 0.55)
+		sb.set_border_width_all(2)
+		sb.content_margin_left = 4
+		panel.add_theme_stylebox_override("panel", sb)
+		panel.reset_size()
+	$Terminal.visible = bool(cfg.show_terminal)
+	$Hud.visible = bool(cfg.show_status)
+	var privacy := bool(cfg.get("privacy_demo", false))
+	if _privacy_seen != privacy:
+		if _privacy_seen_init:
+			# drop already-typed lines so an earlier real model name can't linger on screen
+			_lines.clear()
+			_queue.clear()
+			_typing = ""
+			_typed = 0
+		_privacy_seen = privacy
+		_privacy_seen_init = true
+	_configure_ai()
+	if not _panels.is_empty():
+		_place_all_random()  # sizes may have changed; re-place without overlap
+	_update_hud()
+
+
+func _clamp_on_screen(p: Control) -> void:
+	var vp := get_viewport_rect().size
+	p.position.x = clampf(p.position.x, PANEL_MARGIN, maxf(PANEL_MARGIN, vp.x - p.size.x - PANEL_MARGIN))
+	p.position.y = clampf(p.position.y, PANEL_MARGIN, maxf(PANEL_MARGIN, vp.y - p.size.y - PANEL_MARGIN))
+
+
+func _setup_window() -> void:
+	var win := get_window()
+	win.borderless = true
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+	# Real fullscreen so the COSMIC top panel is covered. Exclusive fullscreen can be
+	# requested with AI_SCREENSAVER_EXCLUSIVE=1.
+	if OS.get_environment("AI_SCREENSAVER_EXCLUSIVE") == "1":
+		win.mode = Window.MODE_EXCLUSIVE_FULLSCREEN
+	else:
+		win.mode = Window.MODE_FULLSCREEN
+	# Re-assert shortly after mapping in case the compositor ignored the first request.
+	get_tree().create_timer(0.6).timeout.connect(func() -> void:
+		if win.mode != Window.MODE_FULLSCREEN and win.mode != Window.MODE_EXCLUSIVE_FULLSCREEN:
+			win.mode = Window.MODE_EXCLUSIVE_FULLSCREEN if OS.get_environment("AI_SCREENSAVER_EXCLUSIVE") == "1" else Window.MODE_FULLSCREEN
+	)
+
+
+# ---------------- moving panels ----------------
+
+var _panels: Array[Control] = []
+var _panel_timers: Array[float] = []
+var _mouse_anchor := Vector2(-1, -1)
+var _mouse_armed := false
+
+
+func _setup_panels() -> void:
+	_panels = [$Terminal, $Hud]
+	for p in _panels:
+		# switch to top-left anchored free positioning
+		var r := p.get_global_rect()
+		p.set_anchors_preset(Control.PRESET_TOP_LEFT, false)
+		p.position = r.position
+		p.size = r.size
+		_panel_timers.append(_rng.randf_range(move_min_sec, move_max_sec))
+	_place_all_random()
+
+
+func _panel_rect_at(p: Control, pos: Vector2) -> Rect2:
+	return Rect2(pos, p.size)
+
+
+func _random_pos_for(p: Control, others: Array) -> Vector2:
+	var vp := get_viewport_rect().size
+	var max_x: float = max(PANEL_MARGIN, vp.x - p.size.x - PANEL_MARGIN)
+	var max_y: float = max(PANEL_MARGIN, vp.y - p.size.y - PANEL_MARGIN)
+	var best := Vector2(PANEL_MARGIN, PANEL_MARGIN)
+	for attempt in 30:
+		var cand := Vector2(_rng.randf_range(PANEL_MARGIN, max_x), _rng.randf_range(PANEL_MARGIN, max_y))
+		var cr := _panel_rect_at(p, cand).grow(16.0)
+		var ok := true
+		for o in others:
+			if o == p:
+				continue
+			if (o as Control).visible and cr.intersects((o as Control).get_global_rect()):
+				ok = false
+				break
+		# also require a noticeable move from the current spot
+		if ok and cand.distance_to(p.position) < 120.0 and attempt < 20:
+			ok = false
+		if ok:
+			return cand
+	return best
+
+
+func _place_all_random() -> void:
+	for p in _panels:
+		p.position = _random_pos_for(p, _panels)
+
+
+func _relocate(p: Control) -> void:
+	# quick glitch/fade out, jump, glitch/fade in
+	var tw := create_tween()
+	for i in 3:
+		tw.tween_property(p, "modulate:a", 0.15, 0.05)
+		tw.tween_property(p, "modulate:a", 0.7, 0.04)
+	tw.tween_property(p, "modulate:a", 0.0, 0.12)
+	tw.tween_callback(func() -> void:
+		p.position = _random_pos_for(p, _panels)
+	)
+	tw.tween_property(p, "modulate:a", 1.0, 0.25)
+
+
+func _panels_tick(delta: float) -> void:
+	for i in _panels.size():
+		_panel_timers[i] -= delta
+		if _panel_timers[i] <= 0.0:
+			_panel_timers[i] = _rng.randf_range(move_min_sec, move_max_sec)
+			_relocate(_panels[i])
+
+
+func _process(delta: float) -> void:
+	_hud_timer += delta
+	if _hud_timer >= 1.0:
+		_hud_timer = 0.0
+		_update_hud()
+	_type_tick(delta)
+	_panels_tick(delta)
+	_cfg_timer += delta
+	if _cfg_timer >= 2.0:
+		_cfg_timer = 0.0
+		_load_cfg(false)
+	_mouse_tick()
+
+
+# ---------------- fake terminal typing ----------------
+
+func _type_tick(delta: float) -> void:
+	var blink := "_" if int(Time.get_ticks_msec() / 500) % 2 == 0 else " "  # pixel font has no block glyph
+	if _pause > 0.0:
+		_pause -= delta
+		_render_term("", blink)
+		return
+	if _typing == "":
+		_typing = _next_line()
+		_typed = 0
+	_type_acc += delta * TYPE_CPS
+	while _type_acc >= 1.0 and _typed < _typing.length():
+		_type_acc -= 1.0
+		_typed += 1
+	if _typed >= _typing.length():
+		_lines.append(_typing)
+		_typing = ""
+		_pause = _rng.randf_range(0.25, 1.1)
+		while _lines.size() > MAX_LINES:
+			_lines.pop_front()
+	else:
+		_type_acc = min(_type_acc, 1.0)
+	_render_term(_typing.substr(0, _typed), blink)
+
+
+func _next_line() -> String:
+	if not _queue.is_empty():
+		return _queue.pop_front()
+	# After the intro script, mix canned lines with live status readouts.
+	_script_i += 1
+	if _script_i % 3 == 0:
+		return _status_line()
+	var s: String = SCRIPT[_rng.randi_range(3, SCRIPT.size() - 1)]
+	return s
+
+
+func _ai_name() -> String:
+	if ai == null or ai.servers.is_empty():
+		return "local AI"
+	var p: Dictionary = ai.primary()
+	var m := str(p.get("model", ""))
+	if m == "":
+		m = str(AIDetector.BACKEND_LABEL.get(str(p.get("backend", "")), "local AI"))
+	if bool(cfg.get("privacy_demo", false)):
+		return "NEURAL-MODEL"
+	return AIDetector.shorten(m, 28)
+
+
+func _status_line() -> String:
+	var t := Time.get_time_string_from_system()
+	if ai == null or ai.servers.is_empty():
+		return "[%s] no local AI detected - scanning localhost" % t
+	var p: Dictionary = ai.primary()
+	var act := str(p.get("activity", ""))
+	var spd := str(p.get("speed", ""))
+	var name := _ai_name()
+	if act == "GENERATING" or act == "BUSY":
+		return "[%s] %s busy: %s%s" % [t, name, act.to_lower(), (", " + spd) if spd != "" else ""]
+	if act == "PROCESSING PROMPT":
+		return "[%s] %s ingesting prompt%s" % [t, name, (" " + spd) if spd != "" else ""]
+	return "[%s] %s %s%s" % [t, name, act.to_lower(), (" " + str(p.get("extra", ""))) if str(p.get("extra", "")) != "" else ""]
+
+
+func _render_term(partial: String, cursor: String) -> void:
+	var out := "user@node:~# tail -f /opt/core/neural.log\n"
+	for l in _lines:
+		out += l + "\n"
+	out += partial + cursor
+	if term.text != out:
+		term.text = out
+
+
+# ---------------- HUD ----------------
+
+func _configure_ai() -> void:
+	if ai != null:
+		ai.configure(str(cfg.get("ai_mode", "auto")), str(cfg.get("ai_url", "")), str(cfg.get("ai_backend", "auto")))
+
+
+func _update_hud() -> void:
+	var t := Time.get_datetime_dict_from_system()
+	var hour: int = t.hour
+	var ampm := "AM" if hour < 12 else "PM"
+	var h12 := hour % 12
+	if h12 == 0:
+		h12 = 12
+	var lines: Array = ai.summary_lines(26, bool(cfg.get("privacy_demo", false))) if ai != null else ["[scan] ...", "", ""]
+	var line4 := "[clock] %d:%02d:%02d %s %04d-%02d-%02d" % [h12, t.minute, t.second, ampm, t.year, t.month, t.day]
+	var out := ""
+	for l in lines:
+		if str(l) != "":
+			out += str(l) + "\n"
+	hud.text = out + line4
+	var col := _ui_color.lerp(Color.WHITE, 0.35)
+	var busy: bool = ai != null and ai.is_busy()
+	if ai != null and ai.servers.is_empty() and ai.scanned_once:
+		col = _ui_color.lerp(Color.WHITE, 0.1)
+		col.a = 0.8
+	elif busy:
+		col = _ui_color.lerp(Color.WHITE, 0.6)
+	hud.add_theme_color_override("font_color", col)
+	if rain != null:
+		rain.activity = 1.0 if busy else 0.3
+
+
+# ---------------- input ----------------
+
+func _input(event: InputEvent) -> void:
+	if _quitting:
+		return
+	var since_start := Time.get_ticks_msec() / 1000.0 - _start_sec
+	if since_start < INPUT_GRACE_SEC:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		_quit("key")
+	elif event is InputEventMouseButton and event.pressed:
+		_quit("click")
+	elif event is InputEventMouseMotion:
+		_on_mouse_motion(event.position)
+
+
+func _on_mouse_motion(pos: Vector2) -> void:
+	var since_start := Time.get_ticks_msec() / 1000.0 - _start_sec
+	if since_start < INPUT_GRACE_SEC:
+		_mouse_anchor = pos  # keep re-anchoring during the grace period
+		return
+	if not _mouse_armed:
+		_mouse_armed = true
+		_mouse_anchor = pos
+		return
+	if pos.distance_to(_mouse_anchor) > mouse_exit_px:
+		_quit("mouse move")
+
+
+func _mouse_tick() -> void:
+	# Arm the anchor once the grace period ends even if no motion event arrived.
+	if not _mouse_armed and Time.get_ticks_msec() / 1000.0 - _start_sec >= INPUT_GRACE_SEC:
+		_mouse_armed = true
+		_mouse_anchor = get_viewport().get_mouse_position()
+
+
+func _quit(reason: String) -> void:
+	_quitting = true
+	print("AI Screensaver: exiting (%s)" % reason)
+	get_tree().quit()
