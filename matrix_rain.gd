@@ -13,6 +13,24 @@ var base_color := Color(0.1, 0.85, 0.25)
 var head_color := Color(0.85, 1.0, 0.88)
 var activity := 0.35  # 0 idle .. 1 busy, set by main
 
+# ---- color modes: "single" (base_color), "cycle" (whole scene fades through hues),
+# "columns" (each falling column has its own color; branches inherit it).
+# Colors are just the per-draw_char modulate, so no extra passes.
+var color_mode := "single"
+var cycle_speed := 1.0           # hue cycles per minute
+var column_colors := "palette"   # palette | random
+var head_mode := "auto"          # auto | white | fixed | random
+var head_fixed := Color(1, 1, 1)
+const HEAD_MIN_DIFF := 0.38      # min RGB distance between a head and its own trail
+var _frame_head := Color(1, 1, 1)
+var _cycle_t := 0.0
+var _cycle_color := Color(0.1, 0.85, 0.25)
+const COLUMN_PALETTE := [
+	Color(0.10, 0.85, 0.25), Color(1.00, 0.68, 0.10), Color(0.15, 0.85, 0.95),
+	Color(0.95, 0.25, 0.25), Color(0.70, 0.35, 1.00), Color(0.85, 0.88, 0.90),
+	Color(1.00, 0.35, 0.75), Color(0.95, 0.95, 0.25),
+]
+
 var cell_w := 20.0
 var cell_h := 20.0
 var cols: Array = []
@@ -48,6 +66,86 @@ func configure(f: Font, size_px: int, speed: float, dens: float, col: Color) -> 
 		_rebuild()
 
 
+func configure_colors(mode: String, cycle_per_min: float, column_src: String) -> void:
+	var changed := mode != color_mode or column_src != column_colors
+	color_mode = mode if mode in ["single", "cycle", "columns"] else "single"
+	cycle_speed = clampf(cycle_per_min, 0.05, 30.0)
+	column_colors = column_src if column_src in ["palette", "random"] else "palette"
+	if changed:
+		for c in cols:
+			c["color"] = _pick_column_color()
+			c.erase("head_c")
+		branches.clear()
+
+
+func configure_head(mode: String, fixed: Color) -> void:
+	var changed := mode != head_mode or fixed != head_fixed
+	head_mode = mode if mode in ["auto", "white", "fixed", "random"] else "auto"
+	head_fixed = fixed
+	if changed:
+		for c in cols:
+			c["head_rand"] = _rand_head()
+			c.erase("head_c")
+		branches.clear()
+
+
+func _rand_head() -> Color:
+	return Color.from_hsv(_rng.randf(), _rng.randf_range(0.35, 0.8), 1.0)
+
+
+static func _dist(a: Color, b: Color) -> float:
+	return Vector3(a.r - b.r, a.g - b.g, a.b - b.b).length()
+
+
+## Leading-letter color for a given trail color; always clearly different from the trail.
+func head_for(trail: Color, c = null) -> Color:
+	var h: Color
+	match head_mode:
+		"white":
+			h = trail.lerp(Color.WHITE, 0.8)
+		"fixed":
+			h = head_fixed
+		"random":
+			h = c.get("head_rand", Color.WHITE) if c is Dictionary else Color.WHITE
+		_:  # auto contrast: complementary-ish hue, bright, a little lighter
+			h = Color.from_hsv(fposmod(trail.h + 0.45, 1.0), clampf(trail.s, 0.45, 0.7), 1.0).lerp(Color.WHITE, 0.2)
+	if _dist(h, trail) < HEAD_MIN_DIFF:
+		h = Color.from_hsv(fposmod(h.h + 0.45, 1.0), maxf(h.s, 0.5), 1.0)
+		if _dist(h, trail) < HEAD_MIN_DIFF:
+			h = h.lerp(Color.WHITE, 0.6) if trail.get_luminance() < 0.6 else Color.from_hsv(fposmod(trail.h + 0.5, 1.0), 0.85, 1.0)
+	return h
+
+
+func _col_head(c: Dictionary, trail: Color) -> Color:
+	# per-column trail (columns mode) or per-drop random heads: cache per column
+	if color_mode == "columns" or head_mode == "random":
+		if color_mode == "cycle":
+			return head_for(trail, c)
+		if not c.has("head_c"):
+			c["head_c"] = head_for(trail, c)
+		return c["head_c"]
+	return _frame_head
+
+
+## The color the panels should use right now (cycle color in cycle mode, else the base color).
+func current_color() -> Color:
+	return _cycle_color if color_mode == "cycle" else base_color
+
+
+func _pick_column_color() -> Color:
+	if column_colors == "random":
+		return Color.from_hsv(_rng.randf(), _rng.randf_range(0.55, 0.85), _rng.randf_range(0.85, 1.0))
+	return COLUMN_PALETTE[_rng.randi_range(0, COLUMN_PALETTE.size() - 1)]
+
+
+func _col_color(c: Dictionary) -> Color:
+	if color_mode == "columns":
+		return c.get("color", base_color)
+	if color_mode == "cycle":
+		return _cycle_color
+	return base_color
+
+
 func _rebuild() -> void:
 	var sz := size
 	if sz.x <= 0 or sz.y <= 0:
@@ -74,6 +172,8 @@ func _new_col(scattered: bool) -> Dictionary:
 		"len": length,
 		"chars": chars,
 		"active": active,
+		"color": _pick_column_color(),
+		"head_rand": _rand_head(),
 	}
 
 
@@ -149,7 +249,7 @@ func _spawn_branch() -> void:
 		for k in length:
 			chars.append(_rand_glyph())
 		branches.append({"col": i, "row": row, "dir": dir, "len": length, "chars": chars,
-			"typed": 0.0, "state": 0, "timer": 0.0, "alpha": 1.0})
+			"typed": 0.0, "state": 0, "timer": 0.0, "alpha": 1.0, "color": c.get("color", base_color), "src": c})
 		return
 
 
@@ -198,6 +298,8 @@ func _draw_branches() -> void:
 		var chars: PackedStringArray = b.chars
 		var typed: int = int(floor(b.typed))
 		var alpha: float = b.alpha
+		var bcol: Color = b.get("color", base_color) if color_mode == "columns" else current_color()
+		var bhead := _col_head(b.src, bcol) if b.has("src") else head_for(bcol)
 		var y := (row + 1) * cell_h
 		for k in typed:
 			var ci := i + dir * (k + 1)
@@ -206,10 +308,10 @@ func _draw_branches() -> void:
 			var pos := Vector2(ci * cell_w + 2.0, y)
 			var is_lead := int(b.state) == 0 and k == typed - 1
 			if is_lead:
-				draw_char(font, pos, chars[k], font_size, head_color)
-				draw_char(font, pos + Vector2(1, 0), chars[k], font_size, Color(head_color, 0.35))
+				draw_char(font, pos, chars[k], font_size, bhead)
+				draw_char(font, pos + Vector2(1, 0), chars[k], font_size, Color(bhead, 0.35))
 			else:
-				var col := base_color.lerp(Color.WHITE, 0.25)
+				var col := bcol.lerp(Color.WHITE, 0.25)
 				col.a = 0.9 * alpha
 				draw_char(font, pos, chars[k], font_size, col)
 		# block cursor just past the last typed char while typing
@@ -218,10 +320,15 @@ func _draw_branches() -> void:
 			if cc >= 0 and cc < cols.size():
 				var cpos := Vector2(cc * cell_w + 2.0, y)
 				if int(Time.get_ticks_msec() / 160) % 2 == 0 or typed == 0:
-					draw_char(font, cpos, "_", font_size, head_color)
+					draw_char(font, cpos, "_", font_size, bhead)
 
 
 func _process(delta: float) -> void:
+	if color_mode == "cycle":
+		_cycle_t += delta * cycle_speed / 60.0
+		var h := fposmod(base_color.h + _cycle_t, 1.0)
+		_cycle_color = Color.from_hsv(h, clampf(maxf(base_color.s, 0.6), 0.6, 0.85), clampf(maxf(base_color.v, 0.9), 0.9, 1.0))
+	_frame_head = head_for(current_color())
 	var boost := (0.7 + activity * 0.9) * speed_mult
 	for i in cols.size():
 		var c: Dictionary = cols[i]
@@ -241,11 +348,13 @@ func _draw() -> void:
 	if font == null:
 		return
 	var drawn := 0
-	var glow := Color(base_color.r, base_color.g, base_color.b, 0.25)
 	for i in cols.size():
 		var c: Dictionary = cols[i]
 		if not c.active:
 			continue
+		var ccol := _col_color(c)
+		var chead := _col_head(c, ccol)
+		var glow := Color(ccol, 0.25)
 		var x := i * cell_w + 2.0
 		var head: int = int(floor(c.head))
 		var length: int = c.len
@@ -258,10 +367,10 @@ func _draw() -> void:
 			var ch := chars[k % chars.size()]
 			if k == 0:
 				draw_char(font, pos + Vector2(1, 0), ch, font_size, glow)
-				draw_char(font, pos, ch, font_size, head_color)
+				draw_char(font, pos, ch, font_size, chead)
 			else:
 				var f := 1.0 - float(k) / float(length)
-				var col := base_color
+				var col := ccol
 				col.a = 0.16 + 0.8 * f * f
 				draw_char(font, pos, ch, font_size, col)
 			drawn += 1

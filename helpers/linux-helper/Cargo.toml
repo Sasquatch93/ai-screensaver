@@ -1,0 +1,20 @@
+[package]
+name = "aiss-helper"
+version = "1.0.0"
+edition = "2021"
+description = "Linux tray (StatusNotifierItem) + idle-detection helper for the screensaver app"
+license = "MIT"
+
+[dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

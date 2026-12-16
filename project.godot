@@ -7,19 +7,39 @@ config_version=5
 [application]
 
 config/name="AI Screensaver"
-run/main_scene="res://main.tscn"
+config/description="Screensaver that shows what your local AI is doing."
+config/version="0.9.0"
+run/main_scene="res://app.tscn"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="ai-screensaver"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+boot_splash/bg_color=Color(0, 0, 0, 1)
+boot_splash/show_image=false
+config/icon="res://icon.png"
+config/windows_native_icon="res://icon.ico"
 
 [audio]
 
+driver/driver="Dummy"
 driver/enable_input=false
+
+[debug]
+
+file_logging/log_path="user://logs/godot.log"
 
 [display]
 
 window/size/viewport_width=1920
 window/size/viewport_height=1080
-window/size/borderless=true
-window/size/mode=3
+window/size/window_width_override.windows=1
+window/size/window_width_override.macos=1
+window/size/window_height_override.windows=1
+window/size/window_height_override.macos=1
+window/size/mode.windows=1
+window/size/mode.macos=1
+window/size/no_focus.windows=true
+window/size/no_focus.macos=true
+window/energy_saving/keep_screen_on=false
 window/vsync/vsync_mode=1
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
@@ -28,3 +48,4 @@ window/stretch/aspect="expand"
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true

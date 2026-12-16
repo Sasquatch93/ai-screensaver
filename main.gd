@@ -1,11 +1,9 @@
 extends Control
-## AI Screensaver (COSMIC / Wayland) - hacking / terminal theme.
-## Started by the tray app (tray/tray.py) on idle or on demand. Settings are read from
-## ~/.config/ai-screensaver/settings.json and re-read live every 2 s.
-## True fullscreen (covers the COSMIC top panel). A real mouse move (past a small
-## jitter threshold, after a startup grace period), any key, or a click closes it,
-## so the desktop and panel are reachable again. The green outlined panels relocate
-## to new random positions every 20-60 s with a quick glitch/fade.
+## Fullscreen screensaver role (started as: <app> -- --saver). Hacking / terminal theme.
+## Settings come from user://settings.json (see settings.gd) and are re-read live every 2 s.
+## True fullscreen. A real mouse move (past a small jitter threshold, after a startup
+## grace period), any key, or a click closes it. The outlined panels relocate to new
+## random positions every 20-60 s with a quick glitch/fade.
 ## Auto-detects local AI servers (llama.cpp, Ollama, LM Studio, KoboldCpp, vLLM,
 ## OpenAI-compatible) via ai_detector.gd using read-only requests; never blocks or
 ## crashes if nothing is running.
@@ -17,14 +15,7 @@ const INPUT_GRACE_SEC := 1.5  # ignore input right after launch
 const PANEL_MARGIN := 24.0
 const FONT_PATH := "res://fonts/PressStart2P-Regular.ttf"
 
-const PALETTE := {
-	"green": Color(0.10, 0.85, 0.25),
-	"amber": Color(1.00, 0.68, 0.10),
-	"cyan": Color(0.15, 0.85, 0.95),
-	"red": Color(0.95, 0.20, 0.20),
-	"purple": Color(0.70, 0.35, 1.00),
-	"white": Color(0.85, 0.88, 0.90),
-}
+const PALETTE := AppSettings.PALETTE
 
 # Live settings (defaults; overridden by settings.json)
 var mouse_exit_px := 24.0
@@ -41,6 +32,12 @@ var cfg := {
 	"ai_url": "http://127.0.0.1:8080",
 	"ai_backend": "auto",
 	"privacy_demo": false,
+	"allow_display_sleep": false,
+	"color_mode": "single",
+	"cycle_speed": 1.0,
+	"column_colors": "palette",
+	"head_mode": "auto",
+	"head_color": "#ffffff",
 }
 var _cfg_path := ""
 var _cfg_mtime := -1
@@ -49,6 +46,8 @@ var _hud_timer := 0.0
 var _privacy_seen := false
 var _privacy_seen_init := false
 var _ui_color := Color(0.10, 0.85, 0.25)
+var _panel_styles: Array[StyleBoxFlat] = []
+var _tint_timer := 0.0
 const TYPE_CPS := 45.0        # terminal typing speed, chars/second
 
 @onready var rain: Control = $Rain
@@ -123,7 +122,8 @@ func _ready() -> void:
 		l.add_theme_constant_override("line_spacing", 6)
 	term.add_theme_constant_override("shadow_outline_size", 4)
 	hud.add_theme_constant_override("shadow_outline_size", 6)
-	_cfg_path = OS.get_environment("HOME") + "/.config/ai-screensaver/settings.json"
+	_cfg_path = AppSettings.path()
+	get_window().title = Product.NAME
 	_load_cfg(true)
 
 	ai = AIDetector.new()
@@ -147,11 +147,11 @@ func _ready() -> void:
 
 
 func _load_pixel_font() -> Font:
-	var path := ProjectSettings.globalize_path(FONT_PATH)
-	var ff := FontFile.new()
-	var err := ff.load_dynamic_font(path)
-	if err != OK:
-		push_warning("AI Screensaver: could not load pixel font at %s (err %d), using fallback" % [path, err])
+	# Load the imported font resource (works from the exported .pck; the raw .ttf isn't packed).
+	var res = load(FONT_PATH)
+	var ff: FontFile = (res as FontFile).duplicate() if res is FontFile else null
+	if ff == null:
+		push_warning("AI Screensaver: could not load pixel font %s, using fallback" % FONT_PATH)
 		var sf := SystemFont.new()
 		sf.font_names = PackedStringArray(["DejaVu Sans Mono", "monospace"])
 		return sf
@@ -163,7 +163,7 @@ func _load_pixel_font() -> Font:
 	for ch in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*+=<>?/|{}[]:;!abcz.-_":
 		if not ff.has_char(ch.unicode_at(0)):
 			missing += 1
-	print("AI Screensaver: font = %s (%s), missing glyphs in test set: %d" % [ff.get_font_name(), path.get_file(), missing])
+	print("AI Screensaver: font = %s (%s), missing glyphs in test set: %d" % [ff.get_font_name(), FONT_PATH.get_file(), missing])
 	return ff
 
 
@@ -189,13 +189,16 @@ func _load_cfg(force: bool) -> void:
 func _apply_cfg() -> void:
 	var fs := clampi(int(cfg.font_size), 8, 48)
 	var ui := 16 if fs >= 16 else 8  # Press Start 2P is crisp at multiples of 8; 16 keeps panels on screen
-	var col: Color = PALETTE.get(str(cfg.color), PALETTE["green"])
+	var col: Color = AppSettings.resolve_color(cfg.color)
 	_ui_color = col
 	mouse_exit_px = clampf(float(cfg.mouse_exit_px), 2.0, 400.0)
 	move_min_sec = clampf(float(cfg.move_min_sec), 5.0, 600.0)
 	move_max_sec = maxf(move_min_sec, clampf(float(cfg.move_max_sec), 5.0, 600.0))
 	rain.configure(font, fs, clampf(float(cfg.rain_speed), 0.1, 5.0), clampf(float(cfg.rain_density), 0.05, 2.0), col)
 	rain.configure_branches(bool(cfg.branches_enabled), float(cfg.branch_frequency), float(cfg.typing_speed))
+	var hc := str(cfg.get("head_color", "#ffffff"))
+	rain.configure_head(str(cfg.get("head_mode", "auto")), Color.html(hc) if Color.html_is_valid(hc) else Color.WHITE)
+	rain.configure_colors(str(cfg.get("color_mode", "single")), float(cfg.get("cycle_speed", 1.0)), str(cfg.get("column_colors", "palette")))
 
 	term.add_theme_font_size_override("font_size", ui)
 	hud.add_theme_font_size_override("font_size", ui)
@@ -207,14 +210,17 @@ func _apply_cfg() -> void:
 	var lh := font.get_height(ui) + 6
 	term.custom_minimum_size = Vector2(cw * 50, lh * (MAX_LINES + 2))
 	hud.custom_minimum_size = Vector2(cw * 40, lh * 4)
+	_panel_styles.clear()
 	for panel in [$Terminal, $Hud]:
 		var sb := StyleBoxFlat.new()
+		_panel_styles.append(sb)
 		sb.bg_color = Color(0.0, 0.0, 0.0, 0.75)
 		sb.border_color = Color(col, 0.55)
 		sb.set_border_width_all(2)
 		sb.content_margin_left = 4
 		panel.add_theme_stylebox_override("panel", sb)
 		panel.reset_size()
+	DisplayServer.screen_set_keep_on(not bool(cfg.get("allow_display_sleep", false)))
 	$Terminal.visible = bool(cfg.show_terminal)
 	$Hud.visible = bool(cfg.show_status)
 	var privacy := bool(cfg.get("privacy_demo", false))
@@ -239,20 +245,29 @@ func _clamp_on_screen(p: Control) -> void:
 	p.position.y = clampf(p.position.y, PANEL_MARGIN, maxf(PANEL_MARGIN, vp.y - p.size.y - PANEL_MARGIN))
 
 
+func _want_exclusive() -> bool:
+	# macOS: exclusive mode avoids the Spaces animation and hides the menu bar and Dock.
+	return OS.get_environment("AISS_EXCLUSIVE") == "1" or OS.get_name() == "macOS"
+
+
 func _setup_window() -> void:
 	var win := get_window()
 	win.borderless = true
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
-	# Real fullscreen so the COSMIC top panel is covered. Exclusive fullscreen can be
+	# Real fullscreen so desktop panels are covered. Exclusive fullscreen can be
 	# requested with AI_SCREENSAVER_EXCLUSIVE=1.
-	if OS.get_environment("AI_SCREENSAVER_EXCLUSIVE") == "1":
+	if _want_exclusive():
 		win.mode = Window.MODE_EXCLUSIVE_FULLSCREEN
 	else:
 		win.mode = Window.MODE_FULLSCREEN
+	if OS.get_name() == "Windows" or OS.get_name() == "macOS":
+		win.unfocusable = false
+		win.move_to_foreground()
+		win.grab_focus()
 	# Re-assert shortly after mapping in case the compositor ignored the first request.
 	get_tree().create_timer(0.6).timeout.connect(func() -> void:
 		if win.mode != Window.MODE_FULLSCREEN and win.mode != Window.MODE_EXCLUSIVE_FULLSCREEN:
-			win.mode = Window.MODE_EXCLUSIVE_FULLSCREEN if OS.get_environment("AI_SCREENSAVER_EXCLUSIVE") == "1" else Window.MODE_FULLSCREEN
+			win.mode = Window.MODE_EXCLUSIVE_FULLSCREEN if _want_exclusive() else Window.MODE_FULLSCREEN
 	)
 
 
@@ -329,7 +344,23 @@ func _panels_tick(delta: float) -> void:
 			_relocate(_panels[i])
 
 
+## Panels follow the rain's current color (cycle mode); cheap: only color overrides change.
+func _tint_panels(col: Color) -> void:
+	_ui_color = col
+	term.add_theme_color_override("font_color", Color(col.lerp(Color.WHITE, 0.25), 0.92))
+	term.add_theme_color_override("font_shadow_color", Color(col, 0.35))
+	hud.add_theme_color_override("font_shadow_color", Color(col, 0.45))
+	for sb in _panel_styles:
+		sb.border_color = Color(col, 0.55)
+	_update_hud()
+
+
 func _process(delta: float) -> void:
+	if rain != null and rain.color_mode == "cycle":
+		_tint_timer += delta
+		if _tint_timer >= 0.1:
+			_tint_timer = 0.0
+			_tint_panels(rain.current_color())
 	_hud_timer += delta
 	if _hud_timer >= 1.0:
 		_hud_timer = 0.0
