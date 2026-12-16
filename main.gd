@@ -250,6 +250,29 @@ func _want_exclusive() -> bool:
 	return OS.get_environment("AISS_EXCLUSIVE") == "1" or OS.get_name() == "macOS"
 
 
+## Hide the pointer while the screensaver is showing. Only this process hides it, so the
+## cursor returns as soon as the screensaver exits. Settings window and tray are untouched.
+var _blank_cursor: ImageTexture
+var _cursor_timer := 0.0
+
+
+func _hide_cursor() -> void:
+	if _blank_cursor == null:
+		var img := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0, 0, 0, 0))
+		_blank_cursor = ImageTexture.create_from_image(img)
+	# Transparent cursor image for every shape (in case HIDDEN is ignored), then hide.
+	for shape in [Input.CURSOR_ARROW, Input.CURSOR_IBEAM, Input.CURSOR_POINTING_HAND, Input.CURSOR_CROSS, Input.CURSOR_WAIT]:
+		Input.set_custom_mouse_cursor(_blank_cursor, shape, Vector2.ZERO)
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN or what == NOTIFICATION_APPLICATION_RESUMED:
+		if not _quitting:
+			_hide_cursor()
+
+
 func _setup_window() -> void:
 	var win := get_window()
 	win.borderless = true
@@ -264,6 +287,17 @@ func _setup_window() -> void:
 		win.unfocusable = false
 		win.move_to_foreground()
 		win.grab_focus()
+	_hide_cursor()
+	# Re-apply a few times while the window is being mapped, and periodically in case
+	# the compositor shows the pointer again.
+	for t in [0.3, 0.8, 1.5]:
+		get_tree().create_timer(t).timeout.connect(_hide_cursor)
+	get_tree().create_timer(0.6).timeout.connect(func() -> void:
+		var f := FileAccess.open("user://logs/cursor.log", FileAccess.WRITE)
+		if f != null:
+			f.store_line("%s cursor mode = %d (1 = hidden), display = %s" % [Time.get_time_string_from_system(), Input.mouse_mode, DisplayServer.get_name()])
+			f.close()
+	)
 	# Re-assert shortly after mapping in case the compositor ignored the first request.
 	get_tree().create_timer(0.6).timeout.connect(func() -> void:
 		if win.mode != Window.MODE_FULLSCREEN and win.mode != Window.MODE_EXCLUSIVE_FULLSCREEN:
@@ -277,6 +311,7 @@ var _panels: Array[Control] = []
 var _panel_timers: Array[float] = []
 var _mouse_anchor := Vector2(-1, -1)
 var _mouse_armed := false
+var _travel := 0.0
 
 
 func _setup_panels() -> void:
@@ -493,19 +528,24 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton and event.pressed:
 		_quit("click")
 	elif event is InputEventMouseMotion:
-		_on_mouse_motion(event.position)
+		_on_mouse_motion(event.position, (event as InputEventMouseMotion).relative)
 
 
-func _on_mouse_motion(pos: Vector2) -> void:
+func _on_mouse_motion(pos: Vector2, rel := Vector2.ZERO) -> void:
+	# With a hidden cursor some backends still deliver relative deltas even if the
+	# reported position does not move; track travel since the anchor as well.
+	_travel += rel.length()
 	var since_start := Time.get_ticks_msec() / 1000.0 - _start_sec
 	if since_start < INPUT_GRACE_SEC:
 		_mouse_anchor = pos  # keep re-anchoring during the grace period
+		_travel = 0.0
 		return
 	if not _mouse_armed:
 		_mouse_armed = true
 		_mouse_anchor = pos
+		_travel = 0.0
 		return
-	if pos.distance_to(_mouse_anchor) > mouse_exit_px:
+	if pos.distance_to(_mouse_anchor) > mouse_exit_px or _travel > mouse_exit_px * 1.5:
 		_quit("mouse move")
 
 
@@ -514,9 +554,13 @@ func _mouse_tick() -> void:
 	if not _mouse_armed and Time.get_ticks_msec() / 1000.0 - _start_sec >= INPUT_GRACE_SEC:
 		_mouse_armed = true
 		_mouse_anchor = get_viewport().get_mouse_position()
+		_travel = 0.0
+	if Input.mouse_mode != Input.MOUSE_MODE_HIDDEN:
+		_hide_cursor()
 
 
 func _quit(reason: String) -> void:
 	_quitting = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	print("AI Screensaver: exiting (%s)" % reason)
 	get_tree().quit()
