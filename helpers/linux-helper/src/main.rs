@@ -54,11 +54,11 @@ impl ksni::Tray for AppTray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip { title: self.name.clone(), description: self.tooltip.clone(), ..Default::default() }
     }
+    // Left click opens Settings; starting the screensaver is done by keyboard shortcut / --start.
     fn activate(&mut self, _x: i32, _y: i32) { emit("activate"); }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         vec![
-            StandardItem { label: "Start screensaver now".into(), activate: Box::new(|_: &mut Self| emit("menu start")), ..Default::default() }.into(),
             StandardItem { label: "Settings\u{2026}".into(), activate: Box::new(|_: &mut Self| emit("menu settings")), ..Default::default() }.into(),
             CheckmarkItem { label: "Pause idle trigger".into(), checked: self.paused, activate: Box::new(|t: &mut Self| { t.paused = !t.paused; emit("menu pause"); }), ..Default::default() }.into(),
             MenuItem::Separator,

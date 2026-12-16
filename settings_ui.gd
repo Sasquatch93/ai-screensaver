@@ -117,7 +117,16 @@ func _build() -> void:
 	if str(st.get("gpu", "")) != "":
 		lines.append("Last GPU choice: %s" % str(st.gpu))
 	_add_note(g, "\n".join(lines))
-	_add_note(g, "Pause the idle trigger or quit from the tray icon menu.")
+	_add_note(g, "Pause the idle trigger or quit from the tray icon menu. Left-clicking the tray icon opens Settings.")
+	var sc := ""
+	match OS.get_name():
+		"Linux":
+			sc = "Start the screensaver with a keyboard shortcut: add a custom shortcut in your desktop's keyboard settings that runs\n    " + "~/.local/bin/ai-screensaver" + " --start\n(or the app's executable with --start). If the tray app isn't running, the command starts the screensaver directly."
+		"Windows":
+			sc = "Start the screensaver with a shortcut: create a desktop shortcut to the app's .exe with \"--start\" appended, then assign a shortcut key in the shortcut's Properties. Or run it from a launcher/macro tool."
+		"macOS":
+			sc = "Start the screensaver with a shortcut: use the Shortcuts app or a launcher tool to run the app with --start."
+	_add_note(g, sc)
 
 	var about := _tab("About")
 	about.columns = 1

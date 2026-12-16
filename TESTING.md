@@ -15,8 +15,8 @@ Tip: set the idle timeout to 0.5 minutes in Settings for testing, and set it bac
    SmartScreen may warn because the exe isn't signed: More info > Run anyway.
 2. [ ] No window and no taskbar button appear; a green icon shows in the notification area
    (it may sit in the hidden-icons arrow at first).
-3. [ ] Clicking the tray icon shows the menu: Start screensaver now, Settings..., Pause idle trigger, Quit.
-4. [ ] Start screensaver now: fullscreen covers the taskbar; rain, typed branches, moving panels, terminal log, AI readout.
+3. [ ] Right-clicking the tray icon shows the menu: Settings..., Pause idle trigger, Quit (no start entry). Left-click opens Settings.
+4. [ ] `--start` (or the keyboard shortcut): fullscreen covers the taskbar; rain, typed branches, moving panels, terminal log, AI readout.
 5. [ ] Moving the mouse a little, pressing a key, or clicking closes it (after ~1.5 s). Check that a key press works too,
    in case Windows didn't give the window keyboard focus.
 6. [ ] Settings... opens a normal window with tabs Screensaver / Local AI / Idle & System / About.

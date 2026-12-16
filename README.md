@@ -27,6 +27,10 @@ The same executable plays three roles (user arguments after `--`):
 | `--settings` | background | settings window (`settings_ui.tscn`) |
 
 `--start`, `--open-settings`, `--quit`, `--status` talk to a running instance over a localhost socket.
+`--start` starts the screensaver through the running tray app; if no tray app is running it starts the
+screensaver directly without starting a tray. Bind it to a keyboard shortcut (Linux example: a COSMIC custom
+shortcut running `~/.local/bin/ai-screensaver --start`, e.g. Ctrl+Alt+S). The tray menu has Settings, Pause idle
+trigger and Quit; left-clicking the tray icon opens Settings. A global hotkey for Windows and macOS is not built in yet.
 
 | | Tray | Idle detection | GPU preference |
 |---|---|---|---|

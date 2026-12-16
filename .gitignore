@@ -3,3 +3,5 @@ builds/
 *.tpz
 *.tmp
 __pycache__/
+helpers/linux-helper/target/
+helpers/wayland-cursor-hide/

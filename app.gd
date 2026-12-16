@@ -74,6 +74,21 @@ func _ready() -> void:
 		print("%s: not running" % Product.NAME)
 		get_tree().quit()
 		return
+	if cmd == "start":
+		# No tray instance running: run the screensaver directly, without starting a tray.
+		print("%s: not running; starting the screensaver directly" % Product.NAME)
+		if OS.get_name() == "Linux":
+			GpuPrefs.apply_linux_env(bool(AppSettings.load_settings().get("prefer_low_power_gpu", true)))
+		if OS.get_name() == "Linux" and DisplayServer.get_name() == "headless":
+			var a := _base_args() + _display_args(true)
+			_x11_prime_fix(a)
+			a.append_array(["--fullscreen", "--max-fps", "30", "--", "--saver"])
+			OS.execute(OS.get_executable_path(), a)  # wait, so the shortcut command lives as long as the saver
+			get_tree().quit()
+			return
+		_become_window_app()
+		get_tree().change_scene_to_file.call_deferred(SAVER_SCENE)
+		return
 	if OS.get_name() == "Linux" and DisplayServer.get_name() != "headless":
 		# The background role needs no window on Linux: re-run headless.
 		var extra := PackedStringArray(["--headless", "--", "--background"])
@@ -100,14 +115,39 @@ func _base_args() -> PackedStringArray:
 	return PackedStringArray()
 
 
-func _display_args() -> PackedStringArray:
+## Linux display driver. Settings and the tray stay on Wayland. The screensaver window
+## uses XWayland on a Wayland session: on Wayland a client can only change the cursor
+## with the serial of a wl_pointer.enter event, and COSMIC does not send that event when
+## the window maps under a pointer that is not moving, so the cursor stayed visible.
+## X11 sets the cursor per window without needing pointer focus. Set AISS_DISPLAY to
+## override (wayland or x11).
+func _display_args(saver := false) -> PackedStringArray:
 	var a := PackedStringArray()
 	if OS.get_name() == "Linux":
 		var drv := OS.get_environment("AISS_DISPLAY")
 		if drv == "":
-			drv = "wayland" if OS.get_environment("WAYLAND_DISPLAY") != "" else "x11"
+			if OS.get_environment("WAYLAND_DISPLAY") == "":
+				drv = "x11"
+			else:
+				drv = "x11" if saver else "wayland"
 		a.append_array(["--display-driver", drv, "--rendering-driver", "opengl3"])
 	return a
+
+
+## XWayland + Mesa fails to allocate DRI3 buffers when the integrated GPU is picked with
+## DRI_PRIME=1 ("dri3_alloc_render_buffer ... X error: 11", the window exits). Naming the
+## integrated GPU by its driver (DRI_PRIME=amdgpu) works and keeps rendering off the
+## NVIDIA card. Returns true if it changed the value.
+func _x11_prime_fix(a: PackedStringArray) -> bool:
+	if OS.get_name() != "Linux" or not a.has("x11"):
+		return false
+	if OS.get_environment("DRI_PRIME") != "1":
+		return false
+	for g in GpuPrefs.linux_gpus():
+		if g.driver in ["amdgpu", "i915", "xe", "radeon"] and not g.boot_vga:
+			OS.set_environment("DRI_PRIME", g.driver)
+			return true
+	return false
 
 
 func _start_background() -> void:
@@ -266,9 +306,13 @@ func start_saver(reason: String) -> void:
 		return
 	if OS.get_name() == "Linux":
 		_gpu_desc = GpuPrefs.apply_linux_env(bool(cfg.get("prefer_low_power_gpu", true)))
-	var a := _base_args() + _display_args()
+	var a := _base_args() + _display_args(true)
+	if _x11_prime_fix(a):
+		_gpu_desc = _gpu_desc.replace("DRI_PRIME=1", "DRI_PRIME=integrated driver name, XWayland")
 	a.append_array(["--fullscreen", "--max-fps", "30", "--", "--saver"])
 	saver_pid = _spawn_self(a)
+	if OS.get_environment("DRI_PRIME") not in ["", "1"]:
+		OS.set_environment("DRI_PRIME", "1")
 	_log("saver: start (%s) pid %d %s" % [reason, saver_pid, _gpu_desc])
 	_write_status()
 
@@ -489,7 +533,9 @@ func _on_helper_line(line: String) -> void:
 			_on_idle()
 		"resumed":
 			_is_idle = false
-		"activate", "menu start":
+		"activate":
+			open_settings()  # left click on the tray icon opens Settings
+		"menu start":
 			start_saver("tray")
 		"menu settings":
 			open_settings()
@@ -538,7 +584,6 @@ func _poll_mac_idle() -> void:
 
 func _start_status_indicator() -> void:
 	_menu = PopupMenu.new()
-	_menu.add_item("Start screensaver now", MENU_START)
 	_menu.add_item("Settings\u2026", MENU_SETTINGS)
 	_menu.add_check_item("Pause idle trigger", MENU_PAUSE)
 	_menu.add_separator()
@@ -556,7 +601,7 @@ func _start_status_indicator() -> void:
 func _on_menu_id(id: int) -> void:
 	match id:
 		MENU_START:
-			start_saver("tray")
+			start_saver("menu")
 		MENU_SETTINGS:
 			open_settings()
 		MENU_PAUSE:
