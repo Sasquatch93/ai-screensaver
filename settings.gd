@@ -20,7 +20,8 @@ const DEFAULTS := {
 	"move_min_sec": 20,
 	"move_max_sec": 60,
 	"show_status": true,
-	"show_terminal": true,
+	"branch_content": "mixed",     # random | mixed | data (what horizontal branches type)
+	"branch_data_ratio": 0.4,      # share of branches that type data lines in mixed mode
 	"mouse_exit_px": 24,
 	"branches_enabled": true,
 	"branch_frequency": 1.0,

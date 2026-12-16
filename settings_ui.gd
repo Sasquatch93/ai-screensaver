@@ -61,7 +61,6 @@ func _build() -> void:
 	root.add_child(_tabs)
 
 	var g := _tab("Screensaver")
-	_add_check(g, "Show terminal log", "show_terminal")
 	_add_check(g, "Show AI status readout", "show_status")
 	_add_slider(g, "Rain speed", "rain_speed", 0.2, 3.0, 0.1)
 	_add_slider(g, "Rain density", "rain_density", 0.1, 1.5, 0.1)
@@ -75,6 +74,8 @@ func _build() -> void:
 	_add_spin(g, "Font size (px)", "font_size", 8, 48, 8)
 	_add_check(g, "Typed side branches", "branches_enabled")
 	_add_slider(g, "Branch frequency", "branch_frequency", 0.1, 4.0, 0.1)
+	_add_option(g, "Branch content", "branch_content", [["random", "Random only"], ["mixed", "Mixed (default)"], ["data", "Data only"]])
+	_add_slider(g, "Data share when mixed", "branch_data_ratio", 0.0, 1.0, 0.05)
 	_add_spin(g, "Typing speed (chars/s)", "typing_speed", 2, 60, 1)
 	_add_spin(g, "Panel move min (s)", "move_min_sec", 5, 600, 5)
 	_add_spin(g, "Panel move max (s)", "move_max_sec", 5, 600, 5)

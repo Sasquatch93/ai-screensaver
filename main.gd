@@ -51,7 +51,6 @@ var _tint_timer := 0.0
 const TYPE_CPS := 45.0        # terminal typing speed, chars/second
 
 @onready var rain: Control = $Rain
-@onready var term: Label = $Terminal/Margin/Text
 @onready var hud: Label = $Hud/Margin/Text
 
 var font: Font
@@ -98,6 +97,7 @@ const SCRIPT := [
 	"> tracing inference graph",
 	"  embed -> attn[0..n] -> moe_experts -> logits",
 	"> enumerating processes",
+	"user@node:~$ ps aux | grep inference",
 	"  PID    PROC              STATE",
 	"  ----   inference-server  LISTEN",
 	"  ----   compositor        RUN",
@@ -115,12 +115,11 @@ func _ready() -> void:
 	_setup_window()
 
 	font = _load_pixel_font()
-	for l in [term, hud]:
+	for l in [hud]:
 		l.add_theme_font_override("font", font)
 		l.add_theme_constant_override("shadow_offset_x", 0)
 		l.add_theme_constant_override("shadow_offset_y", 0)
 		l.add_theme_constant_override("line_spacing", 6)
-	term.add_theme_constant_override("shadow_outline_size", 4)
 	hud.add_theme_constant_override("shadow_outline_size", 6)
 	_cfg_path = AppSettings.path()
 	get_window().title = Product.NAME
@@ -133,6 +132,7 @@ func _ready() -> void:
 
 	_setup_panels()
 	_queue.append_array(SCRIPT)
+	rain.data_provider = _next_line
 	_update_hud()
 
 	var adapter := RenderingServer.get_video_adapter_name()
@@ -196,22 +196,19 @@ func _apply_cfg() -> void:
 	move_max_sec = maxf(move_min_sec, clampf(float(cfg.move_max_sec), 5.0, 600.0))
 	rain.configure(font, fs, clampf(float(cfg.rain_speed), 0.1, 5.0), clampf(float(cfg.rain_density), 0.05, 2.0), col)
 	rain.configure_branches(bool(cfg.branches_enabled), float(cfg.branch_frequency), float(cfg.typing_speed))
+	rain.configure_content(str(cfg.get("branch_content", "mixed")), float(cfg.get("branch_data_ratio", 0.4)))
 	var hc := str(cfg.get("head_color", "#ffffff"))
 	rain.configure_head(str(cfg.get("head_mode", "auto")), Color.html(hc) if Color.html_is_valid(hc) else Color.WHITE)
 	rain.configure_colors(str(cfg.get("color_mode", "single")), float(cfg.get("cycle_speed", 1.0)), str(cfg.get("column_colors", "palette")))
 
-	term.add_theme_font_size_override("font_size", ui)
 	hud.add_theme_font_size_override("font_size", ui)
-	term.add_theme_color_override("font_color", Color(col.lerp(Color.WHITE, 0.25), 0.92))
-	term.add_theme_color_override("font_shadow_color", Color(col, 0.35))
 	hud.add_theme_color_override("font_shadow_color", Color(col, 0.45))
 	# fixed panel sizes from font metrics so they don't resize as text changes
 	var cw := font.get_string_size("M", HORIZONTAL_ALIGNMENT_LEFT, -1, ui).x
 	var lh := font.get_height(ui) + 6
-	term.custom_minimum_size = Vector2(cw * 50, lh * (MAX_LINES + 2))
 	hud.custom_minimum_size = Vector2(cw * 40, lh * 4)
 	_panel_styles.clear()
-	for panel in [$Terminal, $Hud]:
+	for panel in [$Hud]:
 		var sb := StyleBoxFlat.new()
 		_panel_styles.append(sb)
 		sb.bg_color = Color(0.0, 0.0, 0.0, 0.75)
@@ -221,16 +218,15 @@ func _apply_cfg() -> void:
 		panel.add_theme_stylebox_override("panel", sb)
 		panel.reset_size()
 	DisplayServer.screen_set_keep_on(not bool(cfg.get("allow_display_sleep", false)))
-	$Terminal.visible = bool(cfg.show_terminal)
 	$Hud.visible = bool(cfg.show_status)
 	var privacy := bool(cfg.get("privacy_demo", false))
 	if _privacy_seen != privacy:
 		if _privacy_seen_init:
-			# drop already-typed lines so an earlier real model name can't linger on screen
-			_lines.clear()
+			# drop queued/typed lines so an earlier real model name can't linger on screen
 			_queue.clear()
-			_typing = ""
-			_typed = 0
+			_queue.append_array(SCRIPT)
+			if rain != null:
+				rain.clear_branches()
 		_privacy_seen = privacy
 		_privacy_seen_init = true
 	_configure_ai()
@@ -315,7 +311,7 @@ var _travel := 0.0
 
 
 func _setup_panels() -> void:
-	_panels = [$Terminal, $Hud]
+	_panels = [$Hud]
 	for p in _panels:
 		# switch to top-left anchored free positioning
 		var r := p.get_global_rect()
@@ -382,8 +378,6 @@ func _panels_tick(delta: float) -> void:
 ## Panels follow the rain's current color (cycle mode); cheap: only color overrides change.
 func _tint_panels(col: Color) -> void:
 	_ui_color = col
-	term.add_theme_color_override("font_color", Color(col.lerp(Color.WHITE, 0.25), 0.92))
-	term.add_theme_color_override("font_shadow_color", Color(col, 0.35))
 	hud.add_theme_color_override("font_shadow_color", Color(col, 0.45))
 	for sb in _panel_styles:
 		sb.border_color = Color(col, 0.55)
@@ -400,7 +394,6 @@ func _process(delta: float) -> void:
 	if _hud_timer >= 1.0:
 		_hud_timer = 0.0
 		_update_hud()
-	_type_tick(delta)
 	_panels_tick(delta)
 	_cfg_timer += delta
 	if _cfg_timer >= 2.0:
@@ -410,30 +403,6 @@ func _process(delta: float) -> void:
 
 
 # ---------------- fake terminal typing ----------------
-
-func _type_tick(delta: float) -> void:
-	var blink := "_" if int(Time.get_ticks_msec() / 500) % 2 == 0 else " "  # pixel font has no block glyph
-	if _pause > 0.0:
-		_pause -= delta
-		_render_term("", blink)
-		return
-	if _typing == "":
-		_typing = _next_line()
-		_typed = 0
-	_type_acc += delta * TYPE_CPS
-	while _type_acc >= 1.0 and _typed < _typing.length():
-		_type_acc -= 1.0
-		_typed += 1
-	if _typed >= _typing.length():
-		_lines.append(_typing)
-		_typing = ""
-		_pause = _rng.randf_range(0.25, 1.1)
-		while _lines.size() > MAX_LINES:
-			_lines.pop_front()
-	else:
-		_type_acc = min(_type_acc, 1.0)
-	_render_term(_typing.substr(0, _typed), blink)
-
 
 func _next_line() -> String:
 	if not _queue.is_empty():
@@ -471,15 +440,6 @@ func _status_line() -> String:
 	if act == "PROCESSING PROMPT":
 		return "[%s] %s ingesting prompt%s" % [t, name, (" " + spd) if spd != "" else ""]
 	return "[%s] %s %s%s" % [t, name, act.to_lower(), (" " + str(p.get("extra", ""))) if str(p.get("extra", "")) != "" else ""]
-
-
-func _render_term(partial: String, cursor: String) -> void:
-	var out := "user@node:~# tail -f /opt/core/neural.log\n"
-	for l in _lines:
-		out += l + "\n"
-	out += partial + cursor
-	if term.text != out:
-		term.text = out
 
 
 # ---------------- HUD ----------------

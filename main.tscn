@@ -47,29 +47,6 @@ grow_vertical = 2
 mouse_filter = 2
 material = SubResource("ShaderMaterial_scan")
 
-[node name="Terminal" type="PanelContainer" parent="."]
-layout_mode = 1
-anchors_preset = 0
-offset_left = 40.0
-offset_top = 40.0
-offset_right = 720.0
-offset_bottom = 470.0
-mouse_filter = 2
-
-[node name="Margin" type="MarginContainer" parent="Terminal"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/margin_left = 16
-theme_override_constants/margin_top = 12
-theme_override_constants/margin_right = 16
-theme_override_constants/margin_bottom = 12
-
-[node name="Text" type="Label" parent="Terminal/Margin"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 17
-text = ""
-
 [node name="Hud" type="PanelContainer" parent="."]
 layout_mode = 1
 anchors_preset = 2

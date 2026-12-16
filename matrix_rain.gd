@@ -44,6 +44,11 @@ var typing_speed := 14.0      # characters per second
 const MAX_BRANCHES := 6
 const LINGER_SEC := 1.2
 const FADE_SEC := 1.6
+const DATA_LINGER_SEC := 3.0   # data lines stay longer so they can be read
+# Branch content: "random" (glyphs only), "mixed" (default), "data" (log/status lines only)
+var branch_content := "mixed"
+var data_ratio := 0.4
+var data_provider: Callable = Callable()
 var branches: Array = []
 var _spawn_timer := 1.0
 
@@ -202,9 +207,38 @@ func _avoid_rects() -> Array:
 	return out
 
 
+func configure_content(mode: String, ratio: float) -> void:
+	var m := mode if mode in ["random", "mixed", "data"] else "mixed"
+	if m != branch_content:
+		branches.clear()
+	branch_content = m
+	data_ratio = clampf(ratio, 0.0, 1.0)
+
+
+func clear_branches() -> void:
+	branches.clear()
+
+
+func _want_data() -> bool:
+	if not data_provider.is_valid():
+		return false
+	match branch_content:
+		"data":
+			return true
+		"mixed":
+			return _rng.randf() < data_ratio
+	return false
+
+
 func _spawn_branch() -> void:
 	if branches.size() >= MAX_BRANCHES or cols.is_empty():
 		return
+	if _want_data():
+		var text := str(data_provider.call()).strip_edges()
+		if text != "" and _spawn_data_branch(text):
+			return
+		if branch_content == "data":
+			return
 	var avoid := _avoid_rects()
 	for attempt in 12:
 		var i := _rng.randi_range(0, cols.size() - 1)
@@ -253,6 +287,71 @@ func _spawn_branch() -> void:
 		return
 
 
+## Types a log/status line horizontally out of a falling glyph. Picks an origin and
+## direction where the whole line fits; truncates with "..." only if it fits nowhere.
+func _spawn_data_branch(text: String) -> bool:
+	var avoid := _avoid_rects()
+	var L := text.length()
+	var partial := []  # candidates where the line must be truncated: [i, row, dir, space, c]
+	for attempt in 40:
+		var i := _rng.randi_range(0, cols.size() - 1)
+		var c: Dictionary = cols[i]
+		if not c.active:
+			continue
+		var head: int = int(floor(c.head))
+		var row := head
+		if _rng.randf() < 0.3:
+			row = head - _rng.randi_range(1, 4)
+		if row < 0 or row >= rows - 1:
+			continue
+		var origin := Vector2(i * cell_w + 2.0 + cell_w * 0.5, (row + 1) * cell_h - cell_h * 0.5)
+		var blocked := false
+		for r in avoid:
+			if (r as Rect2).has_point(origin):
+				blocked = true
+				break
+		if blocked:
+			continue
+		var clash := false
+		for b in branches:
+			if absi(int(b.row) - row) <= 1 and absi(int(b.col) - i) < 12:
+				clash = true
+				break
+		if clash:
+			continue
+		var sr := _space_in_dir(i, 1)
+		var sl := _space_in_dir(i, -1)
+		var fits := []
+		if sr >= L + 1:
+			fits.append(1)   # +1 leaves room for the typing cursor
+		if sl >= L + 1:
+			fits.append(-1)
+		if not fits.is_empty():
+			var dir: int = fits[_rng.randi_range(0, fits.size() - 1)]
+			_add_data_branch(i, row, dir, text, c)
+			return true
+		var best_dir := 1 if sr >= sl else -1
+		partial.append([i, row, best_dir, maxi(sr, sl), c])
+	if partial.is_empty():
+		return false
+	partial.sort_custom(func(a, b): return int(a[3]) > int(b[3]))
+	var p: Array = partial[0]
+	var space: int = int(p[3]) - 1
+	if space < 8:
+		return false
+	_add_data_branch(int(p[0]), int(p[1]), int(p[2]), text.substr(0, space - 3).strip_edges() + "...", p[4])
+	return true
+
+
+func _add_data_branch(i: int, row: int, dir: int, text: String, c: Dictionary) -> void:
+	var chars := PackedStringArray()
+	for k in text.length():
+		chars.append(text.substr(k, 1))
+	branches.append({"col": i, "row": row, "dir": dir, "len": chars.size(), "chars": chars,
+		"typed": 0.0, "state": 0, "timer": 0.0, "alpha": 1.0, "color": c.get("color", base_color), "src": c,
+		"data": true})
+
+
 func _space_in_dir(i: int, dir: int) -> int:
 	# cells available between column i and the screen edge (not counting the source glyph)
 	if dir > 0:
@@ -276,7 +375,7 @@ func _branches_tick(delta: float) -> void:
 				if b.typed >= float(b.len):
 					b.typed = float(b.len)
 					b.state = 1
-					b.timer = LINGER_SEC
+					b.timer = DATA_LINGER_SEC if bool(b.get("data", false)) else LINGER_SEC
 			1:  # linger
 				b.timer -= delta
 				if b.timer <= 0.0:
@@ -301,12 +400,19 @@ func _draw_branches() -> void:
 		var bcol: Color = b.get("color", base_color) if color_mode == "columns" else current_color()
 		var bhead := _col_head(b.src, bcol) if b.has("src") else head_for(bcol)
 		var y := (row + 1) * cell_h
-		for k in typed:
-			var ci := i + dir * (k + 1)
+		var ltr := dir < 0 and bool(b.get("data", false))  # reveal from the left end
+		var L := chars.size()
+		for j in typed:
+			var k := j
+			var ci := i + dir * (j + 1)
+			if ltr:
+				ci = i - L + k
 			if ci < 0 or ci >= cols.size():
-				break
+				continue
 			var pos := Vector2(ci * cell_w + 2.0, y)
-			var is_lead := int(b.state) == 0 and k == typed - 1
+			var is_lead := int(b.state) == 0 and j == typed - 1
+			if chars[k] == " ":
+				continue
 			if is_lead:
 				draw_char(font, pos, chars[k], font_size, bhead)
 				draw_char(font, pos + Vector2(1, 0), chars[k], font_size, Color(bhead, 0.35))
@@ -317,6 +423,8 @@ func _draw_branches() -> void:
 		# block cursor just past the last typed char while typing
 		if int(b.state) == 0 and typed < int(b.len):
 			var cc := i + dir * (typed + 1)
+			if ltr:
+				cc = i - L + typed
 			if cc >= 0 and cc < cols.size():
 				var cpos := Vector2(cc * cell_w + 2.0, y)
 				if int(Time.get_ticks_msec() / 160) % 2 == 0 or typed == 0:
