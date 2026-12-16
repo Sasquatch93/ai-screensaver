@@ -62,6 +62,7 @@ var rain_flicker := true
 var _flick_clock := 0.0
 const FLICK_SLOT := 0.09        # seconds per flicker step (~11 steps/s, irregular per glyph)
 const FLICK_REDUCED_HZ := 0.35  # reduced flashing: slow shimmer
+const FLICK_DROP_SHARE := 0.18  # share of drops that flicker (chosen per drop when it spawns)
 
 
 func _ready() -> void:
@@ -190,6 +191,7 @@ func _new_col(scattered: bool) -> Dictionary:
 		"active": active,
 		"color": _pick_column_color(),
 		"head_rand": _rand_head(),
+		"flick": _rng.randf() < FLICK_DROP_SHARE,  # only a random subset of drops flicker
 	}
 
 
@@ -558,25 +560,25 @@ static func _fhash(a: int, b: int, c: int) -> int:
 ## Brightness multiplier for one rain glyph. k = 0 is the leading letter.
 ## Keyed by screen row so a flicker stays put in the column while the drop moves past it,
 ## which reads as characters flickering in and out as the column falls.
-func _flick_mul(i: int, r: int, k: int) -> float:
-	if not rain_flicker:
+func _flick_mul(i: int, r: int, k: int, drop_flickers: bool) -> float:
+	if not rain_flicker or not drop_flickers:
 		return 1.0
 	if reduce_flashing:
 		# slow, small dips only (never below ~0.78), different phase per glyph
 		var ph := float(_fhash(i, r, 7) % 6283) / 1000.0
 		var w := 0.5 + 0.5 * sin(_flick_clock * TAU * FLICK_REDUCED_HZ + ph)
-		var depth := 0.10 if k == 0 else 0.22
+		var depth := 0.10 if k == 0 else 0.28
 		return 1.0 - depth * w
 	var slot := int(_flick_clock / FLICK_SLOT)
 	var h := _fhash(i, r, slot)
 	var v := float(h % 1000) / 1000.0
 	if k == 0:
 		# leading letter stays mostly solid: rare, slight dip only
-		return 0.8 if v < 0.02 else 1.0
-	if v < 0.07:
+		return 0.75 if v < 0.03 else 1.0
+	if v < 0.11:
 		return 0.0    # dropout
-	if v < 0.17:
-		return 0.35   # dim
+	if v < 0.25:
+		return 0.3    # dim
 	# short stutter inside a slot for some glyphs
 	if v > 0.93 and int(_flick_clock / (FLICK_SLOT * 0.5)) % 2 == 1:
 		return 0.5
@@ -605,7 +607,7 @@ func _draw() -> void:
 			var pos := Vector2(x, (r + 1) * cell_h)
 			var ch := chars[k % chars.size()]
 			if k == 0:
-				var hm := _flick_mul(i, r, 0)
+				var hm := _flick_mul(i, r, 0, bool(c.get("flick", false)))
 				var hc := chead
 				hc.a *= hm
 				var gl := glow
@@ -615,7 +617,7 @@ func _draw() -> void:
 			else:
 				var f := 1.0 - float(k) / float(length)
 				var col := ccol
-				col.a = (0.16 + 0.8 * f * f) * _flick_mul(i, r, k)
+				col.a = (0.16 + 0.8 * f * f) * _flick_mul(i, r, k, bool(c.get("flick", false)))
 				if col.a <= 0.01:
 					continue
 				draw_char(font, pos, ch, font_size, col)
