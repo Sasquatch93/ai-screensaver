@@ -315,6 +315,11 @@ func _handle(result: int, code: int, body: PackedByteArray, job: Dictionary) -> 
 	var s: Dictionary = ctx.get("server", {})
 	if s.is_empty() or not servers.has(s):
 		return
+	if tag == "poll_llama_metrics" and result == HTTPRequest.RESULT_SUCCESS and code != 200:
+		var sm = job.ctx.get("server")
+		if sm != null and servers.has(sm) and (code == 501 or code == 404):
+			sm["metrics"] = "off"  # llama.cpp started without --metrics; use /slots accumulation
+		return
 	if not ok and not (code == 503 and tag == "poll_health"):
 		if result != HTTPRequest.RESULT_SUCCESS:
 			s.fails = int(s.fails) + 1
@@ -344,6 +349,13 @@ func _handle(result: int, code: int, body: PackedByteArray, job: Dictionary) -> 
 				apply_llamacpp_slots(s, d, Time.get_ticks_msec() / 1000.0)
 			else:
 				s.activity = "ONLINE"
+			if str(s.get("metrics", "unknown")) != "off":
+				_enqueue(s.url + "/metrics", "poll_llama_metrics", {"server": s})
+		"poll_llama_metrics":
+			if code == 200 and apply_llamacpp_metrics(s, body.get_string_from_utf8()):
+				s["metrics"] = "on"
+			elif code == 501 or code == 404 or code == 200:
+				s["metrics"] = "off"  # server started without --metrics
 		"poll_ollama_ps":
 			var d = _json(body)
 			if typeof(d) == TYPE_DICTIONARY:
@@ -538,6 +550,8 @@ static func apply_llamacpp_slots(s: Dictionary, data: Array, now: float) -> void
 		s.activity = "PROCESSING PROMPT"
 		s.speed = ("%.0f tok/s prompt" % prate) if prate > 0.0 else "reading..."
 		s.extra = "prompt %d/%d tokens" % [prompt_done, prompt_total] if prompt_total > 0 else ""
+	if str(s.get("totals_src", "")) != "metrics":
+		_accumulate_llamacpp_slots(s, data)
 
 
 static func apply_ollama_ps(s: Dictionary, ps: Dictionary) -> void:
@@ -624,6 +638,11 @@ static func apply_vllm_metrics(s: Dictionary, txt: String) -> void:
 	var running := _metric(txt, "vllm:num_requests_running")
 	var waiting := _metric(txt, "vllm:num_requests_waiting")
 	var gen := _metric(txt, "vllm:generation_tokens_total")
+	var pin := _metric(txt, "vllm:prompt_tokens_total")
+	if pin >= 0.0:
+		s["tok_read"] = int(pin)
+	if gen >= 0.0:
+		s["tok_prod"] = int(gen)
 	var prev: Dictionary = s.get("prev", {})
 	var rate := -1.0
 	if gen >= 0.0 and prev.has("gen"):
@@ -653,6 +672,77 @@ static func apply_vllm_metrics(s: Dictionary, txt: String) -> void:
 		s.busy = 0
 		s.speed = ""
 		s.extra = "metrics unavailable"
+
+
+## llama.cpp /metrics (only if the server was started with --metrics): cumulative counters.
+## Returns true if at least one counter was found.
+static func apply_llamacpp_metrics(s: Dictionary, txt: String) -> bool:
+	var p := _metric(txt, "llamacpp:prompt_tokens_total")
+	var g := _metric(txt, "llamacpp:tokens_predicted_total")
+	if p < 0.0 and g < 0.0:
+		return false
+	s["totals_src"] = "metrics"
+	if p >= 0.0:
+		s["tok_read"] = int(p)
+	if g >= 0.0:
+		s["tok_prod"] = int(g)
+	return true
+
+
+## Fallback when /metrics is disabled: accumulate from /slots while the screensaver runs.
+## Per slot, tracks the task id and the last seen prompt-processed / decoded counts and adds
+## positive increases. A new task adds its counts from zero. Tokens of a task that starts and
+## finishes between two polls (1 s) can be missed, and nothing from before the screensaver
+## started is counted, so this is a lower bound. Cached prompt tokens are not counted again.
+static func _accumulate_llamacpp_slots(s: Dictionary, data: Array) -> void:
+	var seen: Dictionary = s.get("tot_slots", {})
+	var rd := int(s.get("tok_read", 0))
+	var pr := int(s.get("tok_prod", 0))
+	for sl in data:
+		if typeof(sl) != TYPE_DICTIONARY:
+			continue
+		var id := int(sl.get("id", -1))
+		var task := int(sl.get("id_task", -1))
+		var decoded := 0
+		var nt = sl.get("next_token", [])
+		if typeof(nt) == TYPE_ARRAY and nt.size() > 0 and typeof(nt[0]) == TYPE_DICTIONARY:
+			decoded = int(nt[0].get("n_decoded", 0))
+		var p_done := int(sl.get("n_prompt_tokens_processed", 0))
+		if not bool(sl.get("is_processing", false)):
+			# idle slot: counters read 0; remember the task so a later task counts from zero
+			seen[id] = {"task": task, "prompt": 0, "decoded": 0}
+			continue
+		if seen.has(id) and int(seen[id].task) == task:
+			rd += maxi(0, p_done - int(seen[id].prompt))
+			pr += maxi(0, decoded - int(seen[id].decoded))
+		else:
+			rd += maxi(0, p_done)
+			pr += maxi(0, decoded)
+		seen[id] = {"task": task, "prompt": p_done, "decoded": decoded}
+	s["tot_slots"] = seen
+	s["tok_read"] = rd
+	s["tok_prod"] = pr
+	s["totals_src"] = "slots"
+
+
+## Compact token count: exact below 10K, then 12.4K, 1.2M, 3.4B. Negative = unknown.
+static func fmt_tokens(n: int) -> String:
+	if n < 0:
+		return "--"
+	if n < 10000:
+		return str(n)
+	if n < 1000000:
+		return "%.1fK" % (n / 1000.0)
+	if n < 1000000000:
+		return "%.1fM" % (n / 1000000.0)
+	return "%.1fB" % (n / 1000000000.0)
+
+
+## Readout line with total tokens read (prompt/input) and produced (generated/output).
+static func totals_line(s: Dictionary) -> String:
+	var rd := int(s.get("tok_read", -1))
+	var pr := int(s.get("tok_prod", -1))
+	return "TOKENS READ %s  OUT %s" % [fmt_tokens(rd), fmt_tokens(pr)]
 
 
 func primary() -> Dictionary:

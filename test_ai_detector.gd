@@ -71,6 +71,39 @@ func _init() -> void:
 	D.apply_vllm_metrics(v, "vllm:num_requests_running 0.0\n")
 	check("vllm idle", v.activity == "IDLE", str(v.activity))
 
+	# token totals: formatting
+	check("fmt small", D.fmt_tokens(0) == "0" and D.fmt_tokens(987) == "987" and D.fmt_tokens(9999) == "9999", D.fmt_tokens(9999))
+	check("fmt K", D.fmt_tokens(12400) == "12.4K", D.fmt_tokens(12400))
+	check("fmt M", D.fmt_tokens(1234567) == "1.2M", D.fmt_tokens(1234567))
+	check("fmt unknown", D.fmt_tokens(-1) == "--")
+
+	# llama.cpp /slots accumulation
+	var ts := {}
+	D.apply_llamacpp_slots(ts, [{"id": 0, "is_processing": true, "id_task": 1, "n_prompt_tokens": 500, "n_prompt_tokens_processed": 300, "n_prompt_tokens_cache": 200, "next_token": [{"n_decoded": 10}]}], 1.0)
+	check("slots totals first sight", int(ts.tok_read) == 300 and int(ts.tok_prod) == 10, str(ts))
+	D.apply_llamacpp_slots(ts, [{"id": 0, "is_processing": true, "id_task": 1, "n_prompt_tokens": 500, "n_prompt_tokens_processed": 300, "next_token": [{"n_decoded": 45}]}], 2.0)
+	check("slots totals grow", int(ts.tok_read) == 300 and int(ts.tok_prod) == 45, str(ts))
+	D.apply_llamacpp_slots(ts, [{"id": 0, "is_processing": false, "id_task": 1, "n_prompt_tokens": 0, "n_prompt_tokens_processed": 0, "next_token": [{"n_decoded": 0}]}], 3.0)
+	check("slots totals keep after idle", int(ts.tok_read) == 300 and int(ts.tok_prod) == 45, str(ts))
+	D.apply_llamacpp_slots(ts, [{"id": 0, "is_processing": true, "id_task": 2, "n_prompt_tokens": 50, "n_prompt_tokens_processed": 50, "next_token": [{"n_decoded": 5}]}, {"id": 1, "is_processing": true, "id_task": 3, "n_prompt_tokens": 20, "n_prompt_tokens_processed": 20, "next_token": [{"n_decoded": 0}]}], 4.0)
+	check("slots totals new task + second slot", int(ts.tok_read) == 370 and int(ts.tok_prod) == 50, str(ts))
+	check("totals line", D.totals_line(ts) == "TOKENS READ 370  OUT 50", D.totals_line(ts))
+	check("totals line unknown", D.totals_line({}) == "TOKENS READ --  OUT --", D.totals_line({}))
+
+	# llama.cpp /metrics counters win over slot accumulation
+	var tm := {}
+	var mt := "# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.\nllamacpp:prompt_tokens_total 123456\nllamacpp:tokens_predicted_total 65432\n"
+	check("llama metrics parsed", D.apply_llamacpp_metrics(tm, mt) and int(tm.tok_read) == 123456 and int(tm.tok_prod) == 65432, str(tm))
+	D.apply_llamacpp_slots(tm, [{"id": 0, "is_processing": true, "id_task": 5, "n_prompt_tokens_processed": 10, "next_token": [{"n_decoded": 3}]}], 5.0)
+	check("metrics totals kept", int(tm.tok_read) == 123456 and int(tm.tok_prod) == 65432, str(tm))
+	check("llama metrics absent", not D.apply_llamacpp_metrics({}, "# nothing\n"))
+	check("metrics line format", D.totals_line(tm) == "TOKENS READ 123.5K  OUT 65.4K", D.totals_line(tm))
+
+	# vLLM prompt + generation totals
+	var vt := {"prev": {}, "rate": -1.0, "last_rate": -1.0}
+	D.apply_vllm_metrics(vt, "vllm:num_requests_running 1.0\nvllm:prompt_tokens_total 2000.0\nvllm:generation_tokens_total 800.0\n")
+	check("vllm totals", int(vt.tok_read) == 2000 and int(vt.tok_prod) == 800, str(vt))
+
 	check("normalize", D.normalize_url("127.0.0.1:1234/v1/") == "http://127.0.0.1:1234", D.normalize_url("127.0.0.1:1234/v1/"))
 	print("RESULT failures=", fails)
 	quit(1 if fails > 0 else 0)

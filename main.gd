@@ -216,7 +216,7 @@ func _apply_cfg() -> void:
 	# fixed panel sizes from font metrics so they don't resize as text changes
 	var cw := font.get_string_size("M", HORIZONTAL_ALIGNMENT_LEFT, -1, ui).x
 	var lh := font.get_height(ui) + 6
-	hud.custom_minimum_size = Vector2(cw * 40, lh * 4)
+	hud.custom_minimum_size = Vector2(cw * 40, lh * 5)
 	_panel_styles.clear()
 	for panel in [$Hud]:
 		var sb := StyleBoxFlat.new()
@@ -531,6 +531,8 @@ func _update_hud() -> void:
 	for l in lines:
 		if str(l) != "":
 			out += str(l) + "\n"
+	if ai != null and not ai.servers.is_empty():
+		out += AIDetector.totals_line(ai.primary()) + "\n"
 	hud.text = out + line4
 	var col := _ui_color.lerp(Color.WHITE, 0.35)
 	var busy: bool = ai != null and ai.is_busy()
