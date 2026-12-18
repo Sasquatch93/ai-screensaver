@@ -79,7 +79,7 @@ The small readout shows the detected local AI, its status and speed, and total t
 
 ![Typed branches carrying log-style and AI status text, with the readout showing generating speed and token totals](docs/media/screenshot-3-generating-typed-branches.png)
 
-Demo video (11 seconds, MP4): [docs/media/demo.mp4](docs/media/demo.mp4)
+Demo video: [Watch on YouTube](https://youtu.be/Jf1MxUndVuE)
 
 ## License
 
