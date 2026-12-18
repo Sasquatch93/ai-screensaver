@@ -7,6 +7,14 @@ AI Screensaver is a lightweight, full-screen Matrix-style screensaver built to r
 
 Godot 4.7.2, Compatibility (OpenGL) renderer. One exported binary per platform.
 
+## Download
+
+Grab a ready-to-run package from the [Latest Release](https://github.com/Sasquatch93/ai-screensaver/releases/latest) (no Godot install required):
+
+- **Linux (`x86_64`)**: extract `ai-screensaver-*-linux-x86_64.tar.gz` and run `./ai-screensaver.sh` (`--start` to launch immediately).
+- **Windows (`x86_64`)**: extract `ai-screensaver-*-windows-x86_64.zip` and run `AIScreensaver.exe` *(unsigned build; SmartScreen may prompt "More info" → "Run anyway")*.
+- **macOS (Universal)**: extract `ai-screensaver-*-macos.zip`, drag `AI Screensaver.app` to Applications, and right-click → Open the first time *(unsigned/unnotarized build)*.
+
 ## Photosensitive seizure warning
 
 This screensaver contains flickering lights, flashing patterns and rapidly changing colors that may trigger seizures in people with photosensitive epilepsy. If you or anyone in your household has an epileptic condition, consult a doctor before use.
@@ -82,3 +90,63 @@ licenses are listed in [LICENSES.md](LICENSES.md).
 
 If you find AI Screensaver useful, you can support its development with a donation:
 [Donate with PayPal](https://www.paypal.com/donate/?business=47DMY8YJZGB4L&currency_code=USD).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
