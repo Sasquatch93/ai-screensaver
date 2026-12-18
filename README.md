@@ -1,7 +1,7 @@
 # AI Screensaver
 
 A screensaver that shows what your local AI is doing: falling code, typed side branches,
-moving terminal panels and a live readout of local AI servers (llama.cpp, Ollama, LM Studio,
+and a small readout of local AI servers (llama.cpp, Ollama, LM Studio,
 KoboldCpp, text-generation-webui, vLLM, OpenAI-compatible), detected with read-only requests.
 
 Godot 4.7.2, Compatibility (OpenGL) renderer. One exported binary per platform.
@@ -59,3 +59,13 @@ macOS `~/Library/Application Support/ai-screensaver`).
 tools/build_helpers.sh            # only when helper sources change (needs cargo + musl target, zig)
 GODOT=/path/to/godot-4.7.2 tools/build.sh
 ```
+
+## License
+
+This project is released under the [MIT License](LICENSE). Third-party components and their
+licenses are listed in [LICENSES.md](LICENSES.md).
+
+## Support
+
+If you find AI Screensaver useful, you can support its development with a donation:
+[Donate with PayPal](https://www.paypal.com/donate/?business=47DMY8YJZGB4L&currency_code=USD).
