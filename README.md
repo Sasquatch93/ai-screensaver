@@ -60,6 +60,18 @@ tools/build_helpers.sh            # only when helper sources change (needs cargo
 GODOT=/path/to/godot-4.7.2 tools/build.sh
 ```
 
+## Screenshots
+
+The small readout shows the detected local AI, its status and speed, and total tokens read and produced. Privacy/demo mode (Settings) replaces the model name with a generic one, as shown here.
+
+![Falling code while the local AI reads a prompt, with the readout showing a generic model name and token totals](docs/media/screenshot-1-reading-prompt.png)
+
+![Falling code with horizontal typed branches while the local AI generates, and a bright green flickering drop](docs/media/screenshot-2-generating-branches.png)
+
+![Typed branches carrying log-style and AI status text, with the readout showing generating speed and token totals](docs/media/screenshot-3-generating-typed-branches.png)
+
+Demo video (11 seconds, MP4): [docs/media/demo.mp4](docs/media/demo.mp4)
+
 ## License
 
 This project is released under the [MIT License](LICENSE). Third-party components and their
