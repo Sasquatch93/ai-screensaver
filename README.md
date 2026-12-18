@@ -1,8 +1,9 @@
 # AI Screensaver
 
-A screensaver that shows what your local AI is doing: falling code, typed side branches,
-and a small readout of local AI servers (llama.cpp, Ollama, LM Studio,
-KoboldCpp, text-generation-webui, vLLM, OpenAI-compatible), detected with read-only requests.
+Let this run while your local AI is working and keep up with tokens right from the screensaver.
+
+AI Screensaver is a lightweight, full-screen Matrix-style screensaver built to run alongside local LLM servers (`llama.cpp`, Ollama, LM Studio, KoboldCpp, text-generation-webui, vLLM, and OpenAI-compatible endpoints) without interrupting your model or draining VRAM. A live readout tracks the active model, prompt processing progress, generation speed (`tok/s`), and running totals of tokens read and generated—all via read-only local requests.
+
 
 Godot 4.7.2, Compatibility (OpenGL) renderer. One exported binary per platform.
 
